@@ -1,0 +1,14 @@
+[Unit]
+Description=JARVIS Background Health Monitor & Reminder Daemon
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/biruk/dev/jarvis
+ExecStart=/home/biruk/dev/jarvis/venv/bin/python -m core.daemon
+Restart=on-failure
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

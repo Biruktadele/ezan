@@ -1,0 +1,1304 @@
+"""
+Tools Module (The Hands)
+Autonomous execution capabilities for JARVIS on Arch Linux.
+Provides system inspection, shell command execution, and file operations.
+"""
+
+import os
+import sys
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Dict, Any, List
+
+from config import BASE_DIR
+from core.security import (
+    clamp_int,
+    redact_secrets,
+    validate_file_path,
+    validate_process_name,
+    validate_terminal_command,
+)
+
+# Retained for backwards compatibility / introspection
+BLOCKED_PATTERNS = [
+    "rm -rf /",
+    "rm -rf /*",
+    ":(){ :|:& };:",
+    "mkfs",
+    "> /dev/sda",
+    "> /dev/nvme",
+    "dd if=/dev/zero",
+    "chmod -R 777 /",
+    "shutdown",
+    "reboot",
+    "poweroff"
+]
+
+
+class JarvisTools:
+    def __init__(self, workspace_dir: Path = BASE_DIR, session_memory=None):
+        self.workspace_dir = Path(workspace_dir)
+        self._eyes = None
+        self._face_memory = None
+        self._session_memory = session_memory
+        self._browser = None
+        self._skill_registry = None
+        self._delegator = None
+        self._vault = None
+        self._monitor = None
+
+    @property
+    def vault(self):
+        """Lazy-loaded ObsidianVault for sandboxed Markdown notes access."""
+        if self._vault is None:
+            from core.notes import ObsidianVault
+            self._vault = ObsidianVault()
+        return self._vault
+
+    @property
+    def monitor(self):
+        """Lazy-loaded JarvisMonitorDaemon for health alerts & reminders."""
+        if self._monitor is None:
+            from core.daemon import JarvisMonitorDaemon
+            self._monitor = JarvisMonitorDaemon()
+        return self._monitor
+
+    @property
+    def delegator(self):
+        """Lazy-loaded TaskDelegator for parallel sub-worker orchestration."""
+        if self._delegator is None:
+            from core.delegation import TaskDelegator
+            self._delegator = TaskDelegator(tools_executor=self.execute, max_workers=3)
+        return self._delegator
+
+    @property
+    def skill_registry(self):
+        """Lazy-loaded SkillRegistry for declarative custom skills."""
+        if self._skill_registry is None:
+            from core.skill_registry import SkillRegistry
+            self._skill_registry = SkillRegistry()
+        return self._skill_registry
+
+    @property
+    def browser(self):
+        """Lazy-loaded JarvisBrowser instance for headless web research."""
+        if self._browser is None:
+            from core.browser import JarvisBrowser
+            self._browser = JarvisBrowser()
+        return self._browser
+
+    @property
+    def eyes(self):
+        """Lazy-loaded Eyes instance to prevent overhead on startup."""
+        if self._eyes is None:
+            from core.eyes import JarvisEyes
+            self._eyes = JarvisEyes()
+        return self._eyes
+
+    @property
+    def face_memory(self):
+        """Lazy-loaded FaceMemory instance for biometric identity recognition."""
+        if self._face_memory is None:
+            from core.face_memory import FaceMemory
+            self._face_memory = FaceMemory()
+        return self._face_memory
+
+    @property
+    def session_memory(self):
+        """Lazy-loaded SessionMemoryManager for episodic memory & session checkpoints."""
+        if self._session_memory is None:
+            from core.session_memory import SessionMemoryManager
+            self._session_memory = SessionMemoryManager()
+        return self._session_memory
+
+    def remember_memory(self, fact: str, category: str = "fact") -> str:
+        """Store an important fact, preference, or milestone into long-term episodic memory."""
+        ep_id = self.session_memory.record_episode(content=fact, kind=category or "fact", importance=1.2)
+        if not ep_id:
+            return "[ERROR] Cannot store an empty memory."
+        return f"[SUCCESS] Stored in episodic memory ({ep_id}): {fact}"
+
+    def recall_memories(self, query: str, top_k: int = 5) -> str:
+        """Search long-term episodic memories and past session summaries."""
+        memories = self.session_memory.recall_episodes(query=query, top_k=top_k)
+        if not memories:
+            # Fallback to listing recent episodes if query matched nothing
+            recent = self.session_memory.list_episodes(limit=top_k)
+            if not recent:
+                return "No episodic memories recorded yet."
+            lines = ["No exact match; most recent episodic memories:"]
+            for m in recent:
+                lines.append(f"- [{m['kind']}] {m['content']}")
+            return "\n".join(lines)
+        lines = [f"Recalled {len(memories)} relevant episodic memory(ies):"]
+        for m in memories:
+            lines.append(f"- [{m['kind']}] {m['content']} (id: {m['episode_id']})")
+        return "\n".join(lines)
+
+    def list_past_sessions(self, limit: int = 10) -> str:
+        """List saved conversation session checkpoints."""
+        import time
+        sessions = self.session_memory.list_sessions(limit=limit)
+        if not sessions:
+            return "No saved conversation sessions found."
+        lines = ["Saved Conversation Sessions:"]
+        for s in sessions:
+            ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(s["updated_at"]))
+            lines.append(
+                f"- {s['session_id']} | \"{s['title']}\" | {s['turn_count']} turns | ~{s['token_estimate']} tok | {ts}"
+            )
+        return "\n".join(lines)
+
+    def git_auto_commit(
+        self,
+        repo_path: str = ".",
+        dry_run: bool = True,
+        stage_all: bool = True,
+    ) -> str:
+        """Inspect Git diff and synthesize a Conventional Commit (dry-run preview by default)."""
+        from core.dev_skills import git_auto_commit as _git_auto_commit
+        return _git_auto_commit(
+            repo_path=repo_path,
+            dry_run=dry_run,
+            stage_all=stage_all,
+            base_dir=self.workspace_dir,
+        )
+
+    def review_code(self, target_path: str = ".", mode: str = "diff") -> str:
+        """Review a file or Git diff for bugs, security risks, and edge cases."""
+        from core.dev_skills import review_code as _review_code
+        return _review_code(
+            target_path=target_path,
+            mode=mode,
+            base_dir=self.workspace_dir,
+        )
+
+    def browse_url(self, url: str, extract: str = "text", screenshot: bool = False) -> str:
+        """Fetch and read a webpage headlessly via Playwright."""
+        return self.browser.browse_url(url=url, extract=extract, screenshot=screenshot)
+
+    def web_search(self, query: str, max_results: int = 5) -> str:
+        """Search the web headlessly and return top titles, URLs, and snippets."""
+        return self.browser.web_search(query=query, max_results=max_results)
+
+    def list_custom_skills(self) -> str:
+        """List all installed custom skills discovered under skills/."""
+        return self.skill_registry.list_skills()
+
+    def run_custom_skill(self, skill_name: str, arguments: Dict[str, Any] = None) -> str:
+        """Run an installed custom skill by name with optional JSON arguments."""
+        return self.skill_registry.run_skill(skill_name=skill_name, arguments=arguments)
+
+    def delegate_task(
+        self,
+        role: str = "research",
+        task: str = "",
+        target: str = "",
+        subtasks: List[Dict[str, Any]] = None,
+    ) -> str:
+        """Delegate a single task or parallel workflow to specialized JARVIS sub-workers."""
+        if subtasks:
+            return self.delegator.run_workflow(subtasks=subtasks)
+        return self.delegator.delegate(role=role, task=task, target=target)
+
+    def search_notes(self, query: str, limit: int = 6) -> str:
+        """Search Biruk's Obsidian vault by title or note body."""
+        return self.vault.search_notes(query=query, limit=limit)
+
+    def read_note(self, note_path: str) -> str:
+        """Read a Markdown note from Biruk's Obsidian vault."""
+        return self.vault.read_note(note_path=note_path)
+
+    def append_note(self, note_path: str, content: str, heading: str = "") -> str:
+        """Append a timestamped entry to an Obsidian vault note."""
+        return self.vault.append_note(note_path=note_path, content=content, heading=heading)
+
+    def manage_reminder(
+        self,
+        action: str = "list",
+        message: str = "",
+        in_minutes: float = None,
+        at_time: str = "",
+        reminder_id: str = "",
+    ) -> str:
+        """Add, list, or remove scheduled JARVIS reminders."""
+        act = (action or "list").strip().lower()
+        store = self.monitor.reminders
+        if act == "add":
+            try:
+                entry = store.add_reminder(message=message, in_minutes=in_minutes, at_time=at_time or None)
+                return f"Reminder scheduled ({entry['id']}): **{entry['message']}** at `{entry['due_at']}`."
+            except Exception as exc:
+                return f"[ERROR] Could not schedule reminder: {exc}"
+        if act == "remove":
+            ok = store.remove_reminder(reminder_id)
+            return f"Removed reminder `{reminder_id}`." if ok else f"Reminder `{reminder_id}` not found."
+        items = store.list_reminders()
+        if not items:
+            return "No active reminders scheduled."
+        lines = ["Active reminders:"]
+        for it in items:
+            lines.append(f"- `{it['id']}` — **{it['message']}** (due `{it['due_at']}`)")
+        return "\n".join(lines)
+
+    def get_proactive_alerts(self, notify: bool = False) -> str:
+        """Check live system health thresholds (Ollama, GPU temp/VRAM, CPU/RAM/Disk, battery)."""
+        alerts = self.monitor.check_once(notify=notify)
+        if not alerts:
+            return "All monitored systems are healthy (Ollama, RTX 4070, CPU, RAM, disk, battery)."
+        lines = ["Active proactive alerts:"]
+        for a in alerts:
+            lines.append(f"- **{a['title']}** ({a['level']}): {a['message']}")
+        return "\n".join(lines)
+
+    def remember_face(self, name: str = "Biruk", title: str = "Commander") -> str:
+        """Enroll the current face in front of the camera into persistent face memory."""
+        success, frame, msg = self.eyes.capture_camera_frame()
+        if not success or frame is None:
+            return f"[ERROR] Could not access camera frame: {msg}"
+
+        res = self.face_memory.enroll_face(name=name, frame=frame, title=title)
+        if res["success"]:
+            return f"[SUCCESS] {res['message']} (Samples in database: {res['samples_count']})"
+        else:
+            return f"[ERROR] {res['message']}"
+
+    def list_known_faces(self) -> str:
+        """List all identities currently stored in biometric face memory."""
+        faces = self.face_memory.list_known_faces()
+        if not faces:
+            return "No faces currently registered in face memory."
+        lines = ["Registered Facial Biometric Profiles:"]
+        for f in faces:
+            lines.append(f"- {f['name']} ({f['title']}) · Samples: {f['samples_count']} · Enrolled: {f['enrolled_at']}")
+        return "\n".join(lines)
+
+    def git_auto_commit(
+        self,
+        repo_path: str = ".",
+        dry_run: bool = True,
+        stage_all: bool = True,
+    ) -> str:
+        """Inspect Git diff and synthesize a Conventional Commit (dry-run preview by default)."""
+        from core.dev_skills import git_auto_commit as _git_auto_commit
+        return _git_auto_commit(
+            repo_path=repo_path,
+            dry_run=dry_run,
+            stage_all=stage_all,
+            base_dir=self.workspace_dir,
+        )
+
+    def review_code(self, target_path: str = ".", mode: str = "diff") -> str:
+        """Review a file or Git diff for bugs, security risks, and edge cases."""
+        from core.dev_skills import review_code as _review_code
+        return _review_code(
+            target_path=target_path,
+            mode=mode,
+            base_dir=self.workspace_dir,
+        )
+
+    def browse_url(self, url: str, extract: str = "text", screenshot: bool = False) -> str:
+        """Fetch and read a webpage headlessly via Playwright."""
+        return self.browser.browse_url(url=url, extract=extract, screenshot=screenshot)
+
+    def web_search(self, query: str, max_results: int = 5) -> str:
+        """Search the web headlessly and return top titles, URLs, and snippets."""
+        return self.browser.web_search(query=query, max_results=max_results)
+
+    def list_custom_skills(self) -> str:
+        """List all installed custom skills discovered under skills/."""
+        return self.skill_registry.list_skills()
+
+    def run_custom_skill(self, skill_name: str, arguments: Dict[str, Any] = None) -> str:
+        """Run an installed custom skill by name with optional JSON arguments."""
+        return self.skill_registry.run_skill(skill_name=skill_name, arguments=arguments)
+
+    def forget_face(self, name: str) -> str:
+        """Remove a face from biometric memory."""
+        if self.face_memory.forget_face(name):
+            return f"[SUCCESS] Removed biometric profile for '{name}'."
+        return f"[ERROR] Identity '{name}' was not found in face registry."
+
+    def see_camera(self, device_index: int = 0, question: str = "") -> str:
+        """Capture a webcam frame and run YOLO object detection, pose analysis, and visual Q&A."""
+        return self.eyes.see_camera(device_index=device_index, question=question)
+
+    def see_screen(self) -> str:
+        """Capture the desktop screen and run YOLO visual inspection."""
+        return self.eyes.see_screen()
+
+    def get_system_status(self) -> Dict[str, Any]:
+        """Inspect GPU, RAM, Disk, and CPU statistics."""
+        status = {}
+
+        # 1. GPU Inspection (NVIDIA RTX 4070)
+        try:
+            gpu_cmd = [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,memory.used,memory.free,temperature.gpu,utilization.gpu",
+                "--format=csv,noheader,nounits"
+            ]
+            res = subprocess.run(gpu_cmd, capture_output=True, text=True, timeout=5)
+            if res.returncode == 0 and res.stdout.strip():
+                parts = [p.strip() for p in res.stdout.strip().split(",")]
+                if len(parts) >= 6:
+                    status["gpu"] = {
+                        "model": parts[0],
+                        "memory_total_mb": int(round(float(parts[1]))),
+                        "memory_used_mb": int(round(float(parts[2]))),
+                        "memory_free_mb": int(round(float(parts[3]))),
+                        "temperature_c": round(float(parts[4]), 1),
+                        "utilization_pct": int(round(float(parts[5]))),
+                    }
+        except Exception as e:
+            status["gpu_error"] = str(e)
+
+        # 2. RAM Inspection
+        try:
+            import psutil
+            mem = psutil.virtual_memory()
+            status["ram"] = {
+                "total_gb": round(mem.total / (1024 ** 3), 2),
+                "used_gb": round(mem.used / (1024 ** 3), 2),
+                "available_gb": round(mem.available / (1024 ** 3), 2),
+                "percent_used": mem.percent
+            }
+        except ImportError:
+            # Fallback to free -m if psutil is not installed
+            res = subprocess.run(["free", "-m"], capture_output=True, text=True, timeout=5)
+            status["ram_raw"] = res.stdout.strip()
+
+        # 3. Disk Inspection
+        try:
+            total, used, free = shutil.disk_usage(str(self.workspace_dir))
+            status["disk"] = {
+                "total_gb": round(total / (1024 ** 3), 2),
+                "used_gb": round(used / (1024 ** 3), 2),
+                "free_gb": round(free / (1024 ** 3), 2),
+                "percent_used": round((used / total) * 100, 1)
+            }
+        except Exception as e:
+            status["disk_error"] = str(e)
+
+        # 4. CPU Load
+        try:
+            load1, load5, load15 = os.getloadavg()
+            status["cpu_load"] = {"1min": load1, "5min": load5, "15min": load15}
+        except Exception:
+            pass
+
+        return status
+
+    def run_terminal_command(self, command: str) -> str:
+        """Run a shell command on Arch Linux safely with validation, redaction, timeout, and output capture."""
+        is_safe, reason = validate_terminal_command(command)
+        if not is_safe:
+            return f"[SAFETY ERROR] Command blocked for safety: {reason}."
+
+        cmd_clean = command.strip()
+
+        try:
+            result = subprocess.run(
+                cmd_clean,
+                shell=True,
+                cwd=str(self.workspace_dir),
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+
+            stdout = redact_secrets(result.stdout.strip())
+            stderr = redact_secrets(result.stderr.strip())
+            code = result.returncode
+
+            output_lines = [f"Exit Code: {code}"]
+            if stdout:
+                output_lines.append(f"STDOUT:\n{stdout}")
+            if stderr:
+                output_lines.append(f"STDERR:\n{stderr}")
+            if not stdout and not stderr:
+                output_lines.append("(No output produced)")
+
+            full_output = "\n".join(output_lines)
+            # Truncate if very large
+            if len(full_output) > 4000:
+                full_output = full_output[:4000] + "\n...[Output truncated at 4000 chars]"
+            return full_output
+
+        except subprocess.TimeoutExpired:
+            return "[ERROR] Command timed out after 30 seconds."
+        except Exception as e:
+            return f"[ERROR] Failed to execute command: {str(e)}"
+
+    def list_directory(self, path: str = ".") -> str:
+        """List files and folders in a specified directory."""
+        ok, target, err = validate_file_path(path, self.workspace_dir, mode="list")
+        if not ok or target is None:
+            return f"[SAFETY ERROR] {err}"
+        if not target.exists():
+            return f"[ERROR] Directory does not exist: {path}"
+        if not target.is_dir():
+            return f"[ERROR] Path is not a directory: {path}"
+
+        items = []
+        try:
+            for entry in sorted(target.iterdir()):
+                item_type = "DIR " if entry.is_dir() else "FILE"
+                size = f"{entry.stat().st_size} B" if entry.is_file() else "-"
+                items.append(f"{item_type:4} | {size:>10} | {entry.name}")
+            return "\n".join(items) if items else "(Empty directory)"
+        except Exception as e:
+            return f"[ERROR] Could not list directory: {e}"
+
+    def read_file(self, path: str, max_lines: int = 150) -> str:
+        """Read content of a text file with path checks and secret redaction."""
+        ok, target, err = validate_file_path(path, self.workspace_dir, mode="read")
+        if not ok or target is None:
+            return f"[SAFETY ERROR] {err}"
+        if not target.exists():
+            return f"[ERROR] File does not exist: {path}"
+        if not target.is_file():
+            return f"[ERROR] Target is not a file: {path}"
+
+        safe_max = clamp_int(max_lines, default=150, min_val=1, max_val=1000)
+        try:
+            with open(target, "r", encoding="utf-8", errors="replace") as f:
+                lines = [f.readline() for _ in range(safe_max)]
+                content = "".join(lines)
+                if f.readline():  # If there is more content
+                    content += f"\n... [Truncated after {safe_max} lines]"
+                return redact_secrets(content)
+        except Exception as e:
+            return f"[ERROR] Failed reading file: {e}"
+
+    def write_file(self, path: str, content: str) -> str:
+        """Write text content to a file with system-directory and credential-file guards."""
+        ok, target, err = validate_file_path(path, self.workspace_dir, mode="write")
+        if not ok or target is None:
+            return f"[SAFETY ERROR] {err}"
+        if not isinstance(content, str):
+            return "[ERROR] File content must be a string."
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(content)
+            return f"[SUCCESS] File written successfully: {path} ({len(content)} characters)"
+        except Exception as e:
+            return f"[ERROR] Failed writing file: {e}"
+
+    def open_application(self, app_name: str) -> str:
+        """
+        Intelligently open any desktop application on Arch Linux / Hyprland.
+        Resolves common aliases, .desktop entries (with fuzzy typo matching), and spawns detached.
+        """
+        import difflib
+        import shlex
+        import time
+
+        name_clean = app_name.strip().lower()
+
+        # Known common aliases
+        ALIAS_MAP = {
+            "obsidian": "obsidian",
+            "notes": "obsidian",
+            "code": "code",
+            "vs code": "code",
+            "vscode": "code",
+            "editor": "code",
+            "chrome": "google-chrome",
+            "google chrome": "google-chrome",
+            "chromium": "chromium",
+            "firefox": "firefox",
+            "browser": "chromium" if shutil.which("chromium") else "google-chrome",
+            "terminal": "kitty",
+            "kitty": "kitty",
+            "btop": "kitty -e btop",
+            "task manager": "kitty -e btop",
+            "files": "thunar",
+            "file manager": "thunar",
+            "thunar": "thunar",
+            "telegram": "telegram-desktop",
+            "discord": "discord",
+            "spotify": "spotify",
+            "vlc": "vlc",
+            "blender": "blender",
+            "calculator": "gnome-calculator",
+            "pong": f"{sys.executable} games/cyber_pong.py",
+            "cyberpong": f"{sys.executable} games/cyber_pong.py",
+            "game": f"{sys.executable} games/cyber_pong.py",
+            "2048": f"{sys.executable} games/game_2048.py",
+            "play 2048": f"{sys.executable} games/game_2048.py",
+            "online game": f"{sys.executable} games/game_2048.py",
+            "online games": f"{sys.executable} games/game_2048.py",
+        }
+
+        cmd_to_run = ALIAS_MAP.get(name_clean)
+
+        # Check if direct binary exists in PATH
+        if not cmd_to_run and shutil.which(name_clean):
+            cmd_to_run = name_clean
+
+        # Build .desktop index (stem & Name=) for exact, substring, and fuzzy matching
+        desktop_entries = {}
+        if not cmd_to_run:
+            desktop_dirs = [
+                Path("/usr/share/applications"),
+                Path.home() / ".local/share/applications",
+            ]
+            for d in desktop_dirs:
+                if not d.exists():
+                    continue
+                for f in d.glob("*.desktop"):
+                    stem = f.stem.lower()
+                    desktop_entries[stem] = f"gtk-launch {f.name}"
+                    try:
+                        for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
+                            if line.startswith("Name="):
+                                disp = line.split("=", 1)[1].strip().lower()
+                                if disp:
+                                    desktop_entries[disp] = f"gtk-launch {f.name}"
+                                break
+                    except Exception:
+                        pass
+
+            # Exact or substring match in .desktop entries
+            for key, launch_cmd in desktop_entries.items():
+                if name_clean == key or name_clean in key:
+                    cmd_to_run = launch_cmd
+                    break
+
+        # Fuzzy match against aliases and .desktop names (handles typos like "obsidina" / "obisdin")
+        if not cmd_to_run:
+            all_candidates = {**{k: v for k, v in ALIAS_MAP.items()}, **desktop_entries}
+            matches = difflib.get_close_matches(name_clean, list(all_candidates.keys()), n=1, cutoff=0.62)
+            if matches:
+                cmd_to_run = all_candidates[matches[0]]
+
+        if not cmd_to_run:
+            return f"[ERROR] Could not find installed application matching '{app_name}'."
+
+        # Parse command into argv list (shell=False eliminates shell injection)
+        try:
+            argv = shlex.split(cmd_to_run)
+        except ValueError as e:
+            return f"[ERROR] Invalid launch command for '{app_name}': {e}"
+        if not argv:
+            return f"[ERROR] Empty launch command for '{app_name}'."
+        exe_token = argv[0]
+        if not Path(exe_token).exists() and not shutil.which(exe_token):
+            return f"[ERROR] Application executable '{exe_token}' for '{app_name}' is not installed."
+
+        try:
+            # Spawn detached on Wayland/Hyprland session without invoking a shell
+            proc = subprocess.Popen(
+                argv,
+                shell=False,
+                cwd=str(self.workspace_dir),
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+            )
+            time.sleep(0.15)
+            ret = proc.poll()
+            if ret is not None and ret != 0:
+                return f"[ERROR] '{app_name}' exited immediately with code {ret} (Command: {cmd_to_run})."
+
+            # Send native Hyprland desktop alert
+            try:
+                subprocess.run(
+                    ["hyprctl", "notify", "1", "3000", "rgb(00ffa3)", f"EZAN: Launched {app_name}, sir!"],
+                    capture_output=True,
+                    timeout=2,
+                )
+            except Exception:
+                pass
+
+            return f"[SUCCESS] Launched application: {app_name} (Command: {cmd_to_run})"
+        except Exception as e:
+            return f"[ERROR] Failed to open {app_name}: {e}"
+
+    def list_open_windows(self) -> str:
+        """List all currently active windows and workspaces on Hyprland."""
+        try:
+            import json
+            res = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=3)
+            if res.returncode == 0 and res.stdout.strip():
+                clients = json.loads(res.stdout)
+                lines = []
+                for c in clients:
+                    title = c.get("title", "Untitled")
+                    cls = c.get("class", "Unknown")
+                    ws = c.get("workspace", {}).get("name", "?")
+                    lines.append(f"- [{cls}] '{title}' (Workspace {ws})")
+                return "Active Desktop Windows:\n" + ("\n".join(lines) if lines else "(No windows open)")
+            return "[NOTICE] No active windows detected."
+        except Exception as e:
+            return f"[ERROR] Could not query desktop windows: {e}"
+
+    def close_application(self, app_name: str) -> str:
+        """Close an application by process name with safety guards."""
+        ok, err = validate_process_name(app_name)
+        if not ok:
+            return f"[SAFETY ERROR] {err}"
+        name_clean = app_name.strip()
+        try:
+            res = subprocess.run(["pkill", "-f", "--", name_clean], capture_output=True, text=True, timeout=3)
+            if res.returncode == 0:
+                return f"[SUCCESS] Sent terminate signal to application matching '{name_clean}'."
+            return f"[NOTICE] No running application matched '{name_clean}'."
+        except Exception as e:
+            return f"[ERROR] Failed to close {name_clean}: {e}"
+
+    def execute(self, tool_name: str, arguments: Dict[str, Any]) -> str:
+        """Dispatch a tool call by name with sanitized dictionary arguments."""
+        if not isinstance(arguments, dict):
+            arguments = {}
+        if tool_name == "get_system_status":
+            import json
+            return json.dumps(self.get_system_status(), indent=2)
+        elif tool_name == "run_terminal_command":
+            cmd = arguments.get("command", "")
+            return self.run_terminal_command(cmd)
+        elif tool_name == "list_directory":
+            p = arguments.get("path", ".")
+            return self.list_directory(p)
+        elif tool_name == "read_file":
+            p = arguments.get("path", "")
+            max_l = clamp_int(arguments.get("max_lines", 150), default=150, min_val=1, max_val=1000)
+            return self.read_file(p, max_lines=max_l)
+        elif tool_name == "write_file":
+            p = arguments.get("path", "")
+            c = arguments.get("content", "")
+            return self.write_file(p, c)
+        elif tool_name == "see_camera":
+            dev_idx = clamp_int(arguments.get("device_index", 0), default=0, min_val=0, max_val=16)
+            q = arguments.get("question", "")
+            return self.see_camera(device_index=dev_idx, question=q)
+        elif tool_name == "see_screen":
+            return self.see_screen()
+        elif tool_name == "open_application":
+            app = arguments.get("app_name", "")
+            return self.open_application(app)
+        elif tool_name == "list_open_windows":
+            return self.list_open_windows()
+        elif tool_name == "close_application":
+            app = arguments.get("app_name", "")
+            return self.close_application(app)
+        elif tool_name == "remember_face":
+            name = arguments.get("name", "Biruk")
+            title = arguments.get("title", "Commander")
+            return self.remember_face(name=name, title=title)
+        elif tool_name == "list_known_faces":
+            return self.list_known_faces()
+        elif tool_name == "forget_face":
+            name = arguments.get("name", "")
+            return self.forget_face(name=name)
+        elif tool_name == "remember_memory":
+            fact = arguments.get("fact", "")
+            category = arguments.get("category", "fact")
+            return self.remember_memory(fact=fact, category=category)
+        elif tool_name == "recall_memories":
+            query = arguments.get("query", "")
+            top_k = clamp_int(arguments.get("top_k", 5), default=5, min_val=1, max_val=20)
+            return self.recall_memories(query=query, top_k=top_k)
+        elif tool_name == "list_past_sessions":
+            limit = clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=50)
+            return self.list_past_sessions(limit=limit)
+        elif tool_name == "git_auto_commit":
+            repo_path = arguments.get("repo_path", ".")
+            dry_run = bool(arguments.get("dry_run", True))
+            stage_all = bool(arguments.get("stage_all", True))
+            return self.git_auto_commit(repo_path=repo_path, dry_run=dry_run, stage_all=stage_all)
+        elif tool_name == "review_code":
+            target_path = arguments.get("target_path", ".")
+            mode = arguments.get("mode", "diff")
+            return self.review_code(target_path=target_path, mode=mode)
+        elif tool_name == "browse_url":
+            url = arguments.get("url", "")
+            extract = arguments.get("extract", "text")
+            screenshot = bool(arguments.get("screenshot", False))
+            return self.browse_url(url=url, extract=extract, screenshot=screenshot)
+        elif tool_name == "web_search":
+            query = arguments.get("query", "")
+            max_results = clamp_int(arguments.get("max_results", 5), default=5, min_val=1, max_val=15)
+            return self.web_search(query=query, max_results=max_results)
+        elif tool_name == "list_custom_skills":
+            return self.list_custom_skills()
+        elif tool_name == "run_custom_skill":
+            skill_name = arguments.get("skill_name", "")
+            skill_args = arguments.get("arguments")
+            return self.run_custom_skill(skill_name=skill_name, arguments=skill_args if isinstance(skill_args, dict) else {})
+        elif tool_name == "delegate_task":
+            role = arguments.get("role", "research")
+            task = arguments.get("task", "")
+            target = arguments.get("target", "")
+            subtasks = arguments.get("subtasks")
+            return self.delegate_task(role=role, task=task, target=target, subtasks=subtasks)
+        elif tool_name == "search_notes":
+            return self.search_notes(query=arguments.get("query", ""), limit=clamp_int(arguments.get("limit", 6), default=6, min_val=1, max_val=30))
+        elif tool_name == "read_note":
+            return self.read_note(note_path=arguments.get("note_path", ""))
+        elif tool_name == "append_note":
+            return self.append_note(
+                note_path=arguments.get("note_path", ""),
+                content=arguments.get("content", ""),
+                heading=arguments.get("heading", ""),
+            )
+        elif tool_name == "manage_reminder":
+            return self.manage_reminder(
+                action=arguments.get("action", "list"),
+                message=arguments.get("message", ""),
+                in_minutes=arguments.get("in_minutes"),
+                at_time=arguments.get("at_time", ""),
+                reminder_id=arguments.get("reminder_id", ""),
+            )
+        elif tool_name == "get_proactive_alerts":
+            return self.get_proactive_alerts(notify=bool(arguments.get("notify", False)))
+        else:
+            return f"[ERROR] Unknown tool: {tool_name}"
+
+    SUPPORTED_TOOLS = {
+        "run_terminal_command",
+        "get_system_status",
+        "list_directory",
+        "read_file",
+        "write_file",
+        "see_camera",
+        "see_screen",
+        "open_application",
+        "list_open_windows",
+        "close_application",
+        "remember_face",
+        "list_known_faces",
+        "forget_face",
+        "remember_memory",
+        "recall_memories",
+        "list_past_sessions",
+        "git_auto_commit",
+        "review_code",
+        "browse_url",
+        "web_search",
+        "list_custom_skills",
+        "run_custom_skill",
+        "delegate_task",
+        "search_notes",
+        "read_note",
+        "append_note",
+        "manage_reminder",
+        "get_proactive_alerts",
+    }
+
+
+# Ollama JSON Tool Schemas
+AVAILABLE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "run_terminal_command",
+            "description": "Execute any bash shell or terminal command on the Arch Linux system. ALWAYS call this tool whenever the user asks to run a command, launch an application, check processes, or perform terminal tasks.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "The exact shell command to execute."
+                    }
+                },
+                "required": ["command"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_system_status",
+            "description": "Inspect the local system hardware metrics, including NVIDIA RTX 4070 GPU VRAM, temperature, GPU utilization, RAM usage, and disk space. ALWAYS call this when asked about GPU or hardware status.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_directory",
+            "description": "List files and subdirectories at a given workspace relative path. Defaults to current project root '.' if no path is given. ALWAYS use this when asked what files or folders exist.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path of directory to list (default is '.')."
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read the contents of a local file in the project workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative path to the file."
+                    },
+                    "max_lines": {
+                        "type": "integer",
+                        "description": "Maximum number of lines to read (default 150)."
+                    }
+                },
+                "required": ["path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Create or overwrite a file with specific text content.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative path of the file to write."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Text content to write."
+                    }
+                },
+                "required": ["path", "content"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "see_camera",
+            "description": "Capture an image snapshot from the local webcam (/dev/video0) and run real-time YOLO object, person, face/pose, and visual analysis. ALWAYS call this tool whenever Biruk asks what he is wearing, if he is wearing glasses/eyeglasses, who is in the room, what is in front of the laptop, or to inspect physical items.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": "Optional specific visual question to answer about the camera view (e.g. 'is Biruk wearing eyeglasses', 'what is Biruk holding', 'describe the person in front of the camera')."
+                    },
+                    "device_index": {
+                        "type": "integer",
+                        "description": "Camera device index (default 0 for /dev/video0)."
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "see_screen",
+            "description": "Capture the desktop screen and run real-time YOLO visual inspection. ALWAYS call this tool whenever Biruk asks what is on his screen, to check his desktop, or inspect active visual windows.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "open_application",
+            "description": "Launch and open any LOCAL desktop application on Arch Linux / Hyprland (e.g. Obsidian, Blender, Google Chrome, VS Code, Kitty, Spotify). Handles typos via fuzzy matching. ALWAYS call this tool (NEVER browse_url or web_search) whenever Biruk says open/launch/start an app.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app_name": {
+                        "type": "string",
+                        "description": "The common name or binary of the application to launch (e.g. 'obsidian', 'chrome', 'code', 'kitty')."
+                    }
+                },
+                "required": ["app_name"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_open_windows",
+            "description": "Query all currently running desktop applications, window titles, and workspace numbers on Hyprland. Call this when asked what apps or windows are open.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "close_application",
+            "description": "Close or terminate a running desktop application by name or window class.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app_name": {
+                        "type": "string",
+                        "description": "The name or process of the application to close."
+                    }
+                },
+                "required": ["app_name"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember_face",
+            "description": "Enroll and memorize the face currently visible in front of the webcam into persistent biometric memory. ALWAYS call this tool when Biruk commands you to remember his face, learn someone's face, or register a new identity.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The name of the person (default: 'Biruk')."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "The person's title or role (e.g. 'Commander', 'Guest', 'Colleague')."
+                    }
+                },
+                "required": ["name"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_known_faces",
+            "description": "Query all currently enrolled biometric facial profiles in memory. Call this tool when asked who you know, who is registered, or to list known faces.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forget_face",
+            "description": "Erase a person's biometric face profile from memory by name.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The name of the identity to forget."
+                    }
+                },
+                "required": ["name"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember_memory",
+            "description": "Persistently store an important fact, user preference, project decision, or personal note into long-term episodic memory across restarts.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "fact": {
+                        "type": "string",
+                        "description": "The concise fact or memory to store."
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "Category such as 'fact', 'preference', 'project', or 'milestone'."
+                    }
+                },
+                "required": ["fact"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recall_memories",
+            "description": "Search long-term episodic memory and past conversation summaries for facts, preferences, or prior discussions.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "What to search for in episodic memory."
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "description": "Maximum number of memories to return (default 5)."
+                    }
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_past_sessions",
+            "description": "List saved multi-turn conversation session checkpoints with titles, turn counts, and timestamps.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of sessions to list (default 10)."
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "git_auto_commit",
+            "description": "Inspect Git status and diff in a repository, generate a Conventional Commit message, and optionally stage and commit changes. Uses dry_run=true by default to preview safely.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "repo_path": {
+                        "type": "string",
+                        "description": "Path to the Git repository (defaults to '.')."
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "If true (default), only preview the proposed commit message without committing; set false to stage and commit."
+                    },
+                    "stage_all": {
+                        "type": "boolean",
+                        "description": "Whether to stage all changes via 'git add -A' when dry_run is false (default true)."
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "review_code",
+            "description": "Perform an automated senior code review on a file or Git diff, checking for bugs, security risks, and edge cases.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target_path": {
+                        "type": "string",
+                        "description": "Path to a file or Git repository to review (defaults to '.')."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "description": "Review mode: 'diff' (working changes), 'staged', 'last_commit', or 'file'."
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Search the web autonomously using a headless browser and return titles, URLs, and snippets.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "The search query string."
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "description": "Maximum number of search results to return (default 5)."
+                    }
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browse_url",
+            "description": "Open a webpage URL in a headless Chromium browser and extract its readable text or links (optionally capturing a screenshot). Do NOT use this to launch local desktop apps (use open_application instead).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "HTTP or HTTPS URL to fetch and read."
+                    },
+                    "extract": {
+                        "type": "string",
+                        "description": "Extraction mode: 'text' (default) or 'links'."
+                    },
+                    "screenshot": {
+                        "type": "boolean",
+                        "description": "Whether to save a screenshot under data/snapshots/ (default false)."
+                    }
+                },
+                "required": ["url"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_custom_skills",
+            "description": "List all custom declarative skills installed in the skills/ directory and their parameters.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_custom_skill",
+            "description": "Execute a custom skill from the skills/ directory by name.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill_name": {
+                        "type": "string",
+                        "description": "The name of the installed custom skill to run (e.g. 'repo_health')."
+                    },
+                    "arguments": {
+                        "type": "object",
+                        "description": "Optional dictionary of arguments matching the skill manifest."
+                    }
+                },
+                "required": ["skill_name"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delegate_task",
+            "description": "Delegate a specialized task or parallel multi-step workflow to EZAN sub-workers (research, code, system) and return a merged report.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "role": {
+                        "type": "string",
+                        "description": "Single worker role: 'research', 'code', or 'system'."
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "Task description or search query for the worker."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional file/repo path or focused query target."
+                    },
+                    "subtasks": {
+                        "type": "array",
+                        "description": "Optional list of {role, task, target} objects to execute in parallel.",
+                        "items": {"type": "object"}
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_notes",
+            "description": "Search Biruk's Obsidian journal vault by note title or content. Supports plain keywords or 'OR' separated terms (e.g. 'birthday OR birth day').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search keyword or phrase."},
+                    "limit": {"type": "integer", "description": "Max notes to return (default 6)."}
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_note",
+            "description": "Read a Markdown note from Biruk's Obsidian vault by relative path or fuzzy title.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "note_path": {"type": "string", "description": "Relative path or filename of the Obsidian note."}
+                },
+                "required": ["note_path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "append_note",
+            "description": "Append a timestamped note or task inside Biruk's Obsidian vault (never outside the vault).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "note_path": {"type": "string", "description": "Relative path of the target .md note."},
+                    "content": {"type": "string", "description": "Markdown text to append."},
+                    "heading": {"type": "string", "description": "Optional Markdown heading to insert under."}
+                },
+                "required": ["note_path", "content"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_reminder",
+            "description": "Add, list, or remove scheduled reminders that trigger native desktop notifications.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "'list' (default), 'add', or 'remove'."},
+                    "message": {"type": "string", "description": "Reminder message when action='add'."},
+                    "in_minutes": {"type": "number", "description": "Minutes from now when action='add'."},
+                    "at_time": {"type": "string", "description": "Optional HH:MM or ISO time when action='add'."},
+                    "reminder_id": {"type": "string", "description": "Reminder ID when action='remove'."}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_proactive_alerts",
+            "description": "Run a health check across Ollama, RTX 4070 thermals/VRAM, CPU/RAM/disk, battery, and due reminders.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "notify": {"type": "boolean", "description": "Whether to also send desktop notifications (default false)."}
+                },
+                "required": []
+            }
+        }
+    }
+]

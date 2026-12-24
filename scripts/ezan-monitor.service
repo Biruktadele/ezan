@@ -1,0 +1,14 @@
+[Unit]
+Description=EZAN Background Health Monitor & Reminder Daemon
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/biruk/dev/ezan
+ExecStart=/home/biruk/dev/ezan/venv/bin/python -m core.daemon
+Restart=on-failure
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

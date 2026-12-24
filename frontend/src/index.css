@@ -1,0 +1,384 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    /* ==========================================================
+       JARVIS VISUAL FOUNDATION — DESIGN TOKENS (PHASE 1)
+       ========================================================== */
+
+    /* Backgrounds */
+    --bg-void: #030811;
+    --bg-navy: #071321;
+    --bg-layer: #0a1928;
+    --bg-panel: rgba(7, 19, 33, 0.72);
+    --bg-panel-elevated: rgba(10, 25, 40, 0.82);
+    --bg-interactive: rgba(7, 19, 33, 0.68);
+    --bg-interactive-hover: rgba(10, 25, 40, 0.9);
+    --bg-interactive-active: rgba(0, 229, 255, 0.14);
+
+    /* Cyan Accents (Primary) */
+    --cyan-primary: #00e5ff;
+    --cyan-secondary: #00afcb;
+    --cyan-soft: rgba(0, 229, 255, 0.12);
+    --cyan-faint: rgba(0, 229, 255, 0.05);
+
+    /* Blue Accents */
+    --blue-electric: #168bff;
+    --blue-deep: #075078;
+
+    /* Purple Accent (Secondary depth only) */
+    --purple-accent: #8b5cf6;
+
+    /* Text Hierarchy */
+    --text-primary: #e5f7ff;
+    --text-secondary: #91a9b8;
+    --text-muted: #607b8d;
+
+    /* Status Colors */
+    --status-success: #10b981;
+    --status-warning: #f59e0b;
+    --status-error: #ef4444;
+
+    /* Legacy compatibility aliases */
+    --hud-cyan: var(--cyan-primary);
+    --hud-emerald: var(--status-success);
+    --hud-amber: var(--status-warning);
+    --hud-crimson: var(--status-error);
+
+    /* Borders */
+    --border-subtle: rgba(0, 229, 255, 0.2);
+    --border-blue: rgba(22, 139, 255, 0.26);
+    --border-hover: rgba(0, 229, 255, 0.48);
+    --border-active: rgba(0, 229, 255, 0.78);
+
+    /* Multi-layered Lighting & Shadows */
+    --shadow-panel:
+      0 14px 36px rgba(3, 8, 17, 0.72),
+      0 0 18px rgba(0, 229, 255, 0.06),
+      inset 0 1px 0 rgba(0, 229, 255, 0.18),
+      inset 0 0 24px rgba(7, 80, 120, 0.16);
+    --shadow-glow-soft:
+      0 0 14px rgba(0, 229, 255, 0.18),
+      0 0 32px rgba(22, 139, 255, 0.08);
+    --shadow-glow-active:
+      0 0 16px rgba(0, 229, 255, 0.28),
+      0 0 36px rgba(0, 175, 203, 0.14),
+      inset 0 0 14px rgba(0, 229, 255, 0.12);
+
+    /* Typography */
+    --font-display: "Orbitron", "Rajdhani", sans-serif;
+    --font-tech: "Rajdhani", "Inter", sans-serif;
+    --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", monospace;
+
+    /* Geometry & Motion */
+    --radius-panel: 12px;
+    --radius-control: 6px;
+    --ease-hud: cubic-bezier(0.22, 1, 0.36, 1);
+    --dur-micro: 130ms;
+    --dur-fast: 160ms;
+    --dur-base: 240ms;
+    --dur-slow: 420ms;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg-void);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+  }
+}
+
+/* ==========================================================
+   TYPOGRAPHY HIERARCHY
+   ========================================================== */
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: 0.12em;
+}
+
+.font-tech {
+  font-family: var(--font-tech);
+  letter-spacing: 0.1em;
+}
+
+.font-mono-hud {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-section-label {
+  font-family: var(--font-tech);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+
+.hud-meta-label {
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+/* ==========================================================
+   GLASSMORPHISM & TECHNICAL PANEL SURFACES
+   ========================================================== */
+.hud-panel {
+  position: relative;
+  background: linear-gradient(
+    160deg,
+    rgba(10, 25, 40, 0.76) 0%,
+    rgba(7, 19, 33, 0.84) 55%,
+    rgba(3, 8, 17, 0.9) 100%
+  );
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-panel);
+  clip-path: polygon(
+    12px 0%,
+    100% 0%,
+    100% calc(100% - 12px),
+    calc(100% - 12px) 100%,
+    0% 100%,
+    0% 12px
+  );
+  transition:
+    border-color var(--dur-base) var(--ease-hud),
+    box-shadow var(--dur-base) var(--ease-hud);
+}
+
+.hud-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(0, 229, 255, 0.07) 0%,
+      transparent 22%
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      rgba(0, 229, 255, 0.018) 0px,
+      rgba(0, 229, 255, 0.018) 1px,
+      transparent 1px,
+      transparent 4px
+    );
+}
+
+.hud-panel::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(0, 229, 255, 0.45) 50%,
+    transparent 100%
+  );
+}
+
+.hud-surface-inset {
+  background: rgba(3, 8, 17, 0.62);
+  border: 1px solid rgba(22, 139, 255, 0.18);
+  box-shadow: inset 0 1px 10px rgba(3, 8, 17, 0.8);
+}
+
+/* ==========================================================
+   INTERACTION VISUAL FOUNDATION
+   ========================================================== */
+.hud-btn {
+  background: var(--bg-interactive);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  border-radius: var(--radius-control);
+  transition:
+    background-color var(--dur-fast) var(--ease-hud),
+    border-color var(--dur-fast) var(--ease-hud),
+    color var(--dur-fast) var(--ease-hud),
+    box-shadow var(--dur-base) var(--ease-hud),
+    transform var(--dur-fast) var(--ease-hud);
+}
+
+.hud-btn:hover:not(:disabled) {
+  background: var(--bg-interactive-hover);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-glow-soft);
+}
+
+.hud-btn:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.985);
+}
+
+.hud-btn.is-active {
+  background: var(--bg-interactive-active);
+  border-color: var(--border-active);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-glow-active);
+}
+
+.hud-btn:disabled {
+  opacity: 0.42;
+  color: var(--text-muted);
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.hud-btn:focus-visible,
+.hud-focus:focus-visible {
+  outline: 2px solid var(--cyan-primary);
+  outline-offset: 2px;
+}
+
+/* ==========================================================
+   COCKPIT PERSPECTIVE, RESPONSIVE WINGS & NAMEPLATE
+   ========================================================== */
+.cockpit-grid {
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 1024px) {
+  .cockpit-grid.has-both {
+    grid-template-columns: var(--left-w, 310px) minmax(0, 1fr) var(--right-w, 305px);
+  }
+  .cockpit-grid.has-left {
+    grid-template-columns: var(--left-w, 310px) minmax(0, 1fr);
+  }
+  .cockpit-grid.has-right {
+    grid-template-columns: minmax(0, 1fr) var(--right-w, 305px);
+  }
+  .cockpit-grid.has-none {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.cockpit-left {
+  transform: perspective(1350px) rotateY(4.5deg);
+  transform-origin: right center;
+}
+
+.cockpit-right {
+  transform: perspective(1350px) rotateY(-4.5deg);
+  transform-origin: left center;
+}
+
+@media (max-width: 1180px) {
+  .cockpit-left,
+  .cockpit-right {
+    transform: none;
+  }
+}
+
+.jarvis-nameplate {
+  clip-path: polygon(18px 0%, calc(100% - 18px) 0%, 100% 100%, 0% 100%);
+  background: linear-gradient(
+    180deg,
+    rgba(22, 139, 255, 0.2) 0%,
+    rgba(7, 19, 33, 0.92) 100%
+  );
+  border: 1px solid rgba(0, 229, 255, 0.62);
+  box-shadow:
+    0 0 26px rgba(0, 229, 255, 0.2),
+    0 0 48px rgba(22, 139, 255, 0.1),
+    inset 0 0 18px rgba(0, 229, 255, 0.14);
+}
+
+/* ==========================================================
+   BACKGROUND ANIMATIONS (GPU-FRIENDLY & ACCESSIBLE)
+   ========================================================== */
+@keyframes hudScanSweep {
+  0% {
+    transform: translateY(-10vh);
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.75;
+  }
+  88% {
+    opacity: 0.6;
+  }
+  100% {
+    transform: translateY(110vh);
+    opacity: 0;
+  }
+}
+
+@keyframes hudParticleDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(var(--dx, 10px), var(--dy, -16px), 0);
+  }
+}
+
+@keyframes hudAmbientGlow {
+  0%,
+  100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.hud-ambient-glow {
+  animation: hudAmbientGlow 10s ease-in-out infinite;
+  will-change: opacity;
+}
+
+.hud-scanline-sweep {
+  animation: hudScanSweep 14s linear infinite;
+  will-change: transform, opacity;
+}
+
+.hud-particle {
+  animation: hudParticleDrift var(--dur, 16s) ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-ambient-glow,
+  .hud-scanline-sweep,
+  .hud-particle {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ==========================================================
+   CUSTOM THIN HUD SCROLLBAR
+   ========================================================== */
+.hud-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.hud-scroll::-webkit-scrollbar-track {
+  background: rgba(3, 8, 17, 0.65);
+}
+.hud-scroll::-webkit-scrollbar-thumb {
+  background: rgba(0, 229, 255, 0.32);
+  border-radius: 4px;
+}
+.hud-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 229, 255, 0.68);
+}

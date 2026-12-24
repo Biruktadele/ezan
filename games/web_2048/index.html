@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JARVIS // Cyberpunk 2048 Tactical Solver</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="hud-container">
+    <!-- Top Telemetry Header -->
+    <header class="hud-header">
+      <div class="branding">
+        <div class="logo-core">
+          <div class="core-ring"></div>
+          <div class="core-dot"></div>
+        </div>
+        <div>
+          <h1 class="glow-title">J.A.R.V.I.S.</h1>
+          <p class="subtitle">AUTONOMOUS 2048 TACTICAL SOLVER &bull; ARCH LINUX</p>
+        </div>
+      </div>
+
+      <div class="telemetry-row">
+        <div class="stat-pill">
+          <span class="stat-label">SCORE</span>
+          <span class="stat-value" id="score-val">0</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">BEST</span>
+          <span class="stat-value text-cyan" id="best-val">0</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">MAX TILE</span>
+          <span class="stat-value text-gold" id="max-tile-val">2</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">MOVES</span>
+          <span class="stat-value" id="moves-val">0</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="hud-main">
+      <!-- Left Panel: AI Decision Analysis -->
+      <aside class="hud-card tactical-panel">
+        <h2 class="card-header">NEURAL TACTICAL ANALYSIS</h2>
+
+        <div class="status-box">
+          <span class="label">CURRENT STRATEGY:</span>
+          <div class="strategy-badge" id="strategy-phase">INITIALIZING SEARCH MATRIX...</div>
+        </div>
+
+        <div class="confidence-section">
+          <div class="section-title">MOVE EVALUATION (EXPECTIMAX)</div>
+
+          <div class="confidence-item" id="conf-up">
+            <div class="conf-labels">
+              <span>⬆️ UP</span>
+              <span class="conf-val" id="val-up">--%</span>
+            </div>
+            <div class="conf-bar"><div class="conf-fill" id="fill-up"></div></div>
+          </div>
+
+          <div class="confidence-item" id="conf-left">
+            <div class="conf-labels">
+              <span>⬅️ LEFT</span>
+              <span class="conf-val" id="val-left">--%</span>
+            </div>
+            <div class="conf-bar"><div class="conf-fill" id="fill-left"></div></div>
+          </div>
+
+          <div class="confidence-item" id="conf-right">
+            <div class="conf-labels">
+              <span>➡️ RIGHT</span>
+              <span class="conf-val" id="val-right">--%</span>
+            </div>
+            <div class="conf-bar"><div class="conf-fill" id="fill-right"></div></div>
+          </div>
+
+          <div class="confidence-item" id="conf-down">
+            <div class="conf-labels">
+              <span>⬇️ DOWN</span>
+              <span class="conf-val" id="val-down">--%</span>
+            </div>
+            <div class="conf-bar"><div class="conf-fill" id="fill-down"></div></div>
+          </div>
+        </div>
+
+        <!-- Voice Banter Transcript -->
+        <div class="voice-box">
+          <div class="voice-header">
+            <span class="voice-pulse"></span>
+            <span>JARVIS VOCAL CO-PILOT:</span>
+          </div>
+          <div class="voice-text" id="voice-transcript">
+            "2048 tactical solver ready, Master Biruk. Awaiting command."
+          </div>
+        </div>
+      </aside>
+
+      <!-- Center: 2048 Game Board -->
+      <section class="board-container">
+        <div class="grid-board" id="grid-board">
+          <!-- 16 cells -->
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+
+          <!-- Dynamic Tiles Layer -->
+          <div class="tiles-layer" id="tiles-layer"></div>
+
+          <!-- Overlay (Game Over / Won) -->
+          <div class="game-overlay" id="game-overlay">
+            <div class="overlay-content">
+              <h2 id="overlay-title">TARGET ACHIEVED</h2>
+              <p id="overlay-msg">Tile 2048 successfully synthesized!</p>
+              <button class="btn btn-primary" id="btn-continue">CONTINUE EXPANSION</button>
+              <button class="btn btn-secondary" id="btn-restart-overlay">RESTART</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Panel: Mission Control & Actions -->
+      <aside class="hud-card control-panel">
+        <h2 class="card-header">MISSION CONTROLS</h2>
+
+        <div class="btn-group-primary">
+          <button class="btn btn-cyan btn-large" id="btn-auto">
+            <span class="btn-icon">▶</span> START AUTO-SOLVER
+          </button>
+          <button class="btn btn-secondary" id="btn-pause" disabled>
+            <span class="btn-icon">⏸</span> PAUSE
+          </button>
+          <button class="btn btn-gold" id="btn-hint">
+            <span class="btn-icon">💡</span> ADVISE BEST MOVE
+          </button>
+          <button class="btn btn-danger" id="btn-reset">
+            <span class="btn-icon">🔄</span> RESET GRID
+          </button>
+        </div>
+
+        <div class="control-section">
+          <div class="section-title">AUTONOMOUS SPEED</div>
+          <input type="range" id="speed-slider" min="60" max="600" value="180" class="hud-slider">
+          <div class="slider-labels">
+            <span>Fast (60ms)</span>
+            <span id="speed-label">Tactical (180ms)</span>
+            <span>Slow (600ms)</span>
+          </div>
+        </div>
+
+        <div class="control-section">
+          <div class="section-title">TACTICAL SOUND</div>
+          <button class="btn btn-toggle" id="btn-voice-toggle">
+            🔊 VOCAL BANTER: ON
+          </button>
+        </div>
+
+        <div class="instructions-card">
+          <div class="inst-title">MANUAL PLAY / CO-OP:</div>
+          <p>Use <b class="text-cyan">Arrow Keys</b> or <b class="text-cyan">WASD</b> to make moves yourself. JARVIS provides real-time strategic counsel and moves evaluations.</p>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>

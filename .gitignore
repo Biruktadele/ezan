@@ -1,0 +1,48 @@
+# Python virtual environment & caches
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Node / Electron build artifacts
+frontend/node_modules/
+frontend/dist/
+npm-debug.log*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# Local model weights & voice binaries
+*.pt
+*.onnx
+*.bin
+*.gguf
+voices/*.onnx
+data/models/
+
+# Large frontend binary assets (3D models & MediaPipe WASM)
+frontend/public/models/
+frontend/public/mediapipe/
+
+# Personal / runtime data (NEVER commit biometric, session, or snapshot data)
+data/chromadb/
+data/sessions/
+data/faces/
+data/snapshots/
+data/schedules.json
+tests/*.wav
+tests/temp_*
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/

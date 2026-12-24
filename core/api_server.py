@@ -1,0 +1,371 @@
+"""
+FastAPI + WebSocket Backend Server for the J.A.R.V.I.S. Mark-VII Electron HUD.
+Exposes AssistantBrain (Ollama + Tools + RAG + Session Checkpoints) and JarvisEyes (YOLOv8).
+"""
+
+import asyncio
+import base64
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import cv2
+import requests
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from config import (
+    AUTO_RESTORE_SESSION,
+    OLLAMA_HOST,
+    OLLAMA_KEEP_ALIVE,
+    VISION_CONF_THRESHOLD,
+    WEBCAM_DEVICE_INDEX,
+)
+from core.brain import AssistantBrain
+from core.daemon import JarvisMonitorDaemon
+from core.memory import JarvisMemory
+from core.security import ALLOWED_LOCAL_ORIGINS, is_allowed_origin
+from core.session_memory import SessionMemoryManager
+
+app = FastAPI(title="EZAN Backend API", version="2.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_LOCAL_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+# Shared runtime singletons
+_lock = threading.Lock()
+_session_memory = SessionMemoryManager()
+_rag_memory = JarvisMemory()
+_brain = AssistantBrain(
+    enable_tools=True,
+    session_memory=_session_memory,
+    persist_session=True,
+    auto_restore=AUTO_RESTORE_SESSION,
+)
+_monitor = JarvisMonitorDaemon()
+_monitor.start_background(interval_sec=45.0)
+_eyes = None
+_ollama_health_cache = {"ok": False, "ts": 0.0}
+
+
+def _warmup_active_model():
+    """Pre-load the active LLM into RTX 4070 VRAM in the background to remove cold-start latency."""
+    try:
+        import ollama
+        ollama.chat(model=_brain.model, messages=[], keep_alive=OLLAMA_KEEP_ALIVE)
+    except Exception:
+        pass
+
+
+threading.Thread(target=_warmup_active_model, daemon=True, name="ezan-warmup").start()
+
+
+def get_eyes():
+    global _eyes
+    if _eyes is None:
+        from core.eyes import JarvisEyes
+        _eyes = JarvisEyes()
+    return _eyes
+
+
+def check_ollama_online(ttl_sec: float = 5.0) -> bool:
+    now = time.monotonic()
+    if now - _ollama_health_cache["ts"] < ttl_sec:
+        return _ollama_health_cache["ok"]
+    ok = False
+    try:
+        r = requests.get(f"{OLLAMA_HOST}/api/tags", timeout=0.8)
+        ok = r.status_code == 200
+    except Exception:
+        ok = False
+    _ollama_health_cache["ok"] = ok
+    _ollama_health_cache["ts"] = now
+    return ok
+
+
+class ChatRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=20000)
+
+
+class SessionRestoreRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=128)
+
+
+@app.get("/health")
+def health():
+    return {
+        "ok": True,
+        "model": _brain.model,
+        "sessionId": _brain.session_id,
+        "sessionTitle": _brain.session_title,
+        "ollamaConnected": check_ollama_online(),
+        "dbReady": True,
+        "chromaReady": _rag_memory is not None,
+    }
+
+
+@app.get("/api/messages")
+def get_messages():
+    with _lock:
+        return {
+            "ok": True,
+            "sessionId": _brain.session_id,
+            "sessionTitle": _brain.session_title,
+            "messages": _brain.get_display_messages(),
+        }
+
+
+@app.get("/api/sessions")
+def list_sessions():
+    sessions = _session_memory.list_sessions(limit=20)
+    return {
+        "ok": True,
+        "activeSessionId": _brain.session_id,
+        "sessions": sessions,
+    }
+
+
+@app.post("/api/sessions/new")
+def new_session():
+    with _lock:
+        sid = _brain.new_session()
+        return {"ok": True, "sessionId": sid, "sessionTitle": _brain.session_title}
+
+
+@app.post("/api/sessions/restore")
+def restore_session(body: SessionRestoreRequest):
+    with _lock:
+        ok = _brain.restore_session(body.session_id)
+        return {
+            "ok": ok,
+            "sessionId": _brain.session_id,
+            "sessionTitle": _brain.session_title,
+            "messages": _brain.get_display_messages() if ok else [],
+        }
+
+
+@app.get("/api/memories")
+def list_memories():
+    episodes = _session_memory.list_episodes(limit=20)
+    return {"ok": True, "episodes": episodes}
+
+
+class ReminderCreateRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=500)
+    in_minutes: Optional[float] = Field(default=None, ge=0.0, le=525600.0)
+    at_time: Optional[str] = Field(default=None, max_length=64)
+
+
+@app.get("/api/alerts")
+def get_alerts():
+    alerts = _monitor.check_once(notify=False)
+    return {"ok": True, "alerts": alerts}
+
+
+@app.get("/api/reminders")
+def get_reminders():
+    return {"ok": True, "reminders": _monitor.reminders.list_reminders()}
+
+
+@app.post("/api/reminders")
+def create_reminder(body: ReminderCreateRequest):
+    try:
+        entry = _monitor.reminders.add_reminder(
+            message=body.message,
+            in_minutes=body.in_minutes,
+            at_time=body.at_time,
+        )
+        return {"ok": True, "reminder": entry}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(body: ChatRequest, request: Request):
+    user_prompt = (body.prompt or "").strip()
+    if not user_prompt:
+        return {"ok": False, "error": "Empty prompt"}
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def run_inference():
+        def emit(payload: Dict[str, Any]):
+            loop.call_soon_threadsafe(queue.put_nowait, payload)
+
+        emit({"type": "status", "status": "PROCESSING_REQUEST", "model": _brain.model})
+
+        if not _lock.acquire(timeout=2.0):
+            emit({
+                "type": "error",
+                "code": "BACKEND_BUSY",
+                "message": "EZAN backend is still finishing the previous inference (running on CPU/VRAM). Please wait a moment and retry.",
+            })
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+            return
+
+        try:
+            # Skip RAG & episodic memory injection on pure greetings/acks so unrelated
+            # past sessions (e.g. "open obsidian") never confuse the model on "hello".
+            from core.brain import is_simple_greeting_or_ack
+            rag_chunks = []
+            episodes = []
+            if not is_simple_greeting_or_ack(user_prompt):
+                try:
+                    rag_chunks = _rag_memory.query(user_prompt)
+                except Exception:
+                    pass
+
+                try:
+                    episodes = _session_memory.recall_episodes(user_prompt)
+                except Exception:
+                    pass
+
+            augmented = _brain.build_prompt_with_context(
+                user_query=user_prompt,
+                context_chunks=rag_chunks,
+                episodic_memories=episodes,
+            )
+
+            def on_tool(fn_name: str, fn_args: Dict[str, Any]):
+                emit({"type": "tool_start", "tool": fn_name, "args": fn_args})
+
+            emit({"type": "status", "status": "GENERATING", "model": _brain.model})
+            for token in _brain.stream_response(
+                augmented,
+                on_tool_call=on_tool,
+                user_display_text=user_prompt,
+            ):
+                emit({"type": "chunk", "content": token, "model": _brain.model})
+
+            emit({
+                "type": "done",
+                "model": _brain.model,
+                "sessionId": _brain.session_id,
+                "sessionTitle": _brain.session_title,
+            })
+        except Exception as exc:
+            emit({
+                "type": "error",
+                "code": "BRAIN_ERROR",
+                "message": str(exc),
+            })
+        finally:
+            _lock.release()
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    threading.Thread(target=run_inference, daemon=True).start()
+
+    async def event_generator():
+        while True:
+            if await request.is_disconnected():
+                break
+            item = await queue.get()
+            if item is None:
+                break
+            yield (json.dumps(item) + "\n").encode("utf-8")
+
+    return StreamingResponse(event_generator(), media_type="application/x-ndjson")
+
+
+@app.get("/api/vision/snapshot")
+def vision_snapshot():
+    eyes = get_eyes()
+    ok, frame, msg = eyes.capture_camera_frame(WEBCAM_DEVICE_INDEX)
+    if not ok or frame is None:
+        return {"ok": False, "error": msg}
+
+    results = eyes.model(frame, conf=VISION_CONF_THRESHOLD, verbose=False)
+    detections = []
+    annotated = frame
+    if results:
+        annotated = results[0].plot()
+        for box in results[0].boxes:
+            cls_id = int(box.cls[0])
+            label = eyes.model.names.get(cls_id, str(cls_id))
+            conf = float(box.conf[0])
+            detections.append({"label": label, "confidence": round(conf, 2)})
+
+    ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 78])
+    if not ok_enc:
+        return {"ok": False, "error": "Failed to encode frame"}
+
+    b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+    return {"ok": True, "imageBase64": b64, "detections": detections, "message": msg}
+
+
+@app.websocket("/ws/vision")
+async def vision_ws(websocket: WebSocket):
+    origin = websocket.headers.get("origin")
+    if not is_allowed_origin(origin):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    eyes = get_eyes()
+    cap = cv2.VideoCapture(WEBCAM_DEVICE_INDEX)
+    if not cap.isOpened():
+        await websocket.send_json({"ok": False, "error": f"Could not access /dev/video{WEBCAM_DEVICE_INDEX}"})
+        await websocket.close()
+        return
+
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
+
+    def _capture_and_infer():
+        ret, frame = cap.read()
+        if not ret or frame is None:
+            return None, None, []
+        # Share raw frame with JarvisEyes.capture_camera_frame() (see_camera / snapshot)
+        try:
+            shm_tmp = "/dev/shm/jarvis_live_camera.tmp.jpg"
+            shm_dst = "/dev/shm/jarvis_live_camera.jpg"
+            if cv2.imwrite(shm_tmp, frame):
+                os.replace(shm_tmp, shm_dst)
+        except Exception:
+            pass
+        results = eyes.model(frame, conf=VISION_CONF_THRESHOLD, verbose=False)
+        detections = []
+        annotated = frame
+        if results:
+            annotated = results[0].plot()
+            for box in results[0].boxes:
+                cls_id = int(box.cls[0])
+                label = eyes.model.names.get(cls_id, str(cls_id))
+                conf = float(box.conf[0])
+                detections.append({"label": label, "confidence": round(conf, 2)})
+        ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 72])
+        b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok_enc else None
+        return True, b64, detections
+
+    try:
+        while True:
+            ok_read, b64, detections = await asyncio.to_thread(_capture_and_infer)
+            if not ok_read:
+                await websocket.send_json({"ok": False, "error": "Camera frame read failed"})
+                break
+            if b64:
+                await websocket.send_json({
+                    "ok": True,
+                    "imageBase64": b64,
+                    "detections": detections,
+                })
+            await asyncio.sleep(0.12)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        cap.release()
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")

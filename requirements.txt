@@ -1,0 +1,32 @@
+# Core AI & Runtime
+ollama>=0.4.0
+chromadb>=0.5.0
+pypdf>=4.0.0
+sentence-transformers>=3.0.0
+
+# Voice / Audio (Mouth & Ears)
+piper-tts>=1.2.0
+faster-whisper>=1.0.0
+sounddevice>=0.4.6
+numpy>=1.24.0
+
+# Vision (The Eyes)
+ultralytics>=8.3.0
+opencv-python>=4.10.0
+pillow>=10.0.0
+
+# Desktop GUI (The Face)
+PyQt6>=6.8.0
+
+# Gaming & Simulations
+pygame-ce>=2.5.0
+
+# System & Utilities
+rich>=13.7.0
+requests>=2.31.0
+pydantic>=2.7.0
+playwright>=1.49.0
+
+# Desktop HUD API Bridge
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
