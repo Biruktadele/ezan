@@ -279,6 +279,8 @@ class EditPlan(BaseModel):
     brand_handle: str = ""
     date_label: str = ""
     has_voiceover: bool = False
+    external_audio_path: str = ""
+    mute_internal_audio: bool = False
     effect_notes: str = ""
     parent_plan_id: str = ""
     revision_notes: str = ""
@@ -593,6 +595,7 @@ class VideoStudio:
         accent_color: str = "#00E5FF",
         feedback: str = "",
         quality: str = "preview",
+        audio_path: str = "",
     ) -> str:
         act = (action or "").strip().lower()
         try:
@@ -606,6 +609,10 @@ class VideoStudio:
                 return self._list_assets(asset_type=asset_type, mood=mood)
             if act == "add_asset":
                 return self._add_asset(input_path=input_path, asset_type=asset_type, mood=mood, tags=tags, license_info=license_info)
+            if act == "extract_audio":
+                return self._extract_audio(input_path=input_path, mood=mood, tags=tags)
+            if act == "merge_audio":
+                return self._merge_audio_action(video_path=input_path, audio_path=audio_path, plan_id=plan_id)
             if act == "prepare_proxy":
                 return self._prepare_proxy(input_path=input_path)
             if act == "plan_edit":
@@ -618,7 +625,7 @@ class VideoStudio:
             if act == "revise_plan":
                 return self._revise_plan(plan_id=plan_id, feedback=feedback or goal)
             if act == "render_preview":
-                return self._render_preview(plan_id=plan_id, quality=quality)
+                return self._render_preview(plan_id=plan_id, quality=quality, audio_path=audio_path)
             if act == "build_kdenlive":
                 return self._build_kdenlive(plan_id=plan_id)
             if act == "open_kdenlive":
@@ -1165,37 +1172,144 @@ class VideoStudio:
             f"[SUCCESS] Revised Edit Plan '{plan.plan_id}' (from '{prev.plan_id}', {plan.template_id}, {plan.duration_sec}s)",
         )
 
-    def _render_preview(self, plan_id: str = "", quality: str = "preview") -> str:
+    def _extract_audio(self, input_path: str, mood: str = "reference", tags: str = "") -> str:
+        """Step 1: Extract the exact original soundtrack from a reference video as 44.1kHz stereo WAV."""
+        ok, src, err = self._validate_media(input_path)
+        if not ok or src is None:
+            return f"[BLOCKED] {err}"
+        if not shutil.which("ffmpeg"):
+            return "[ERROR] ffmpeg not found."
+        dest_dir = self.asset_files_dir / "music"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        stem = _safe_id(src.stem, "ref_audio")
+        asset_id = f"music_ref_{stem}_{uuid.uuid4().hex[:4]}"
+        out_wav = dest_dir / f"{asset_id}.wav"
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error", "-i", str(src),
+                "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2",
+                str(out_wav),
+            ],
+            capture_output=True, text=True, timeout=120, shell=False,
+        )
+        if proc.returncode != 0 or not out_wav.is_file() or out_wav.stat().st_size < 1000:
+            return f"[ERROR] Audio extraction failed: {(proc.stderr or '')[-300:]}"
+        dur = probe_duration_sec(out_wav)
+        items = self._load_manifest()
+        items.append({
+            "id": asset_id,
+            "name": out_wav.name,
+            "type": "music",
+            "mood": (mood or "reference").strip().lower(),
+            "tags": ["reference", "original_soundtrack"] + [t.strip().lower() for t in (tags or "").split(",") if t.strip()],
+            "license": "user_supplied_reference",
+            "duration_sec": dur,
+            "path": str(out_wav),
+        })
+        self._save_manifest(items)
+        return f"[SUCCESS] Extracted original soundtrack ({dur}s, {out_wav.stat().st_size // 1024} KB) as '{asset_id}' -> {out_wav}"
+
+    def _merge_audio_file(self, video_path: Path, audio_path: Path, out_path: Path) -> Tuple[bool, str]:
+        """Step 3: Mux a silent rendered video with an extracted original soundtrack without re-encoding video."""
+        if not shutil.which("ffmpeg"):
+            return False, "ffmpeg not found."
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-i", str(video_path),
+                "-i", str(audio_path),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                "-shortest", "-movflags", "+faststart",
+                str(out_path),
+            ],
+            capture_output=True, text=True, timeout=120, shell=False,
+        )
+        if proc.returncode != 0 or not out_path.is_file():
+            return False, (proc.stderr or proc.stdout or "")[-300:]
+        return True, ""
+
+    def _merge_audio_action(self, video_path: str = "", audio_path: str = "", plan_id: str = "") -> str:
+        ok_a, a_src, err_a = self._validate_media(audio_path)
+        if not ok_a or a_src is None:
+            return f"[BLOCKED] Audio path invalid: {err_a}"
+        if video_path:
+            ok_v, v_src, err_v = self._validate_media(video_path)
+            if not ok_v or v_src is None:
+                return f"[BLOCKED] Video path invalid: {err_v}"
+            out_mp4 = v_src.with_name(f"{v_src.stem}_merged.mp4")
+        else:
+            plan = self._load_plan(plan_id)
+            v_src = Path(plan.rendered_video) if plan.rendered_video else (self.renders_dir / f"{plan.plan_id}.mp4")
+            if not v_src.is_file():
+                return f"[ERROR] No rendered video found for '{plan.plan_id}'. Run render_preview first."
+            out_mp4 = self.renders_dir / f"{plan.plan_id}_original_audio.mp4"
+        ok, err = self._merge_audio_file(v_src, a_src, out_mp4)
+        if not ok:
+            return f"[ERROR] FFmpeg audio merge failed: {redact_secrets(err)}"
+        return f"[SUCCESS] Merged video + original audio ({probe_duration_sec(out_mp4)}s, {out_mp4.stat().st_size // 1024} KB): {out_mp4}"
+
+    def _render_preview(self, plan_id: str = "", quality: str = "preview", audio_path: str = "") -> str:
         plan = self._load_plan(plan_id)
         if not (self.remotion_dir / "node_modules").is_dir():
             return f"[ERROR] Remotion dependencies not installed in {self.remotion_dir}."
+        ext_audio_str = (audio_path or plan.external_audio_path or "").strip()
+        ext_audio_file: Optional[Path] = None
+        if ext_audio_str:
+            ok_a, a_src, err_a = self._validate_media(ext_audio_str)
+            if not ok_a or a_src is None:
+                return f"[BLOCKED] Audio path invalid: {err_a}"
+            ext_audio_file = a_src
+            plan.external_audio_path = str(a_src)
+            plan.mute_internal_audio = True
+            # Match plan duration cleanly to extracted audio length for cut-to-beat sync
+            aud_dur = probe_duration_sec(a_src)
+            if aud_dur > 1.0:
+                plan.duration_sec = aud_dur
+
         self._write_remotion_bundle(plan)
         self.renders_dir.mkdir(parents=True, exist_ok=True)
         out_mp4 = self.renders_dir / f"{plan.plan_id}.mp4"
+        tmp_silent = self.renders_dir / f"{plan.plan_id}_silent_tmp.mp4"
+        render_target = tmp_silent if ext_audio_file else out_mp4
         comp_id = TEMPLATES[plan.template_id]["composition_id"]
         is_final = (quality or "preview").strip().lower() == "final"
         cmd = [
-            "npx", "remotion", "render", "src/index.ts", comp_id, str(out_mp4),
+            "npx", "remotion", "render", "src/index.ts", comp_id, str(render_target),
             "--codec=h264",
             f"--crf={'18' if is_final else '24'}",
             f"--scale={'1' if is_final else '0.5'}",
             "--overwrite",
             "--log=error",
         ]
+        if ext_audio_file:
+            cmd.append("--muted")
         proc = subprocess.run(
             cmd,
             cwd=str(self.remotion_dir),
             capture_output=True, text=True, timeout=240, shell=False,
         )
-        if proc.returncode != 0 or not out_mp4.is_file():
+        if proc.returncode != 0 or not render_target.is_file():
             err_tail = (proc.stderr or proc.stdout or "")[-400:]
             return f"[ERROR] Remotion render failed: {redact_secrets(err_tail)}"
+
+        if ext_audio_file:
+            ok_m, err_m = self._merge_audio_file(render_target, ext_audio_file, out_mp4)
+            try:
+                render_target.unlink(missing_ok=True)
+            except Exception:
+                pass
+            if not ok_m:
+                return f"[ERROR] Audio merge failed: {redact_secrets(err_m)}"
+
         # Persist rendered_video path into plan JSON
         plan.rendered_video = str(out_mp4)
         (self.plans_dir / f"{plan.plan_id}.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
         kb = out_mp4.stat().st_size // 1024
+        mode_note = f", original audio merged from {ext_audio_file.name}" if ext_audio_file else ""
         return (
-            f"[SUCCESS] Rendered {'HD final' if is_final else 'preview'} video for '{plan.plan_id}' ({comp_id}, {kb} KB): {out_mp4}"
+            f"[SUCCESS] Rendered {'HD final' if is_final else 'preview'} video for '{plan.plan_id}' ({comp_id}, {kb} KB{mode_note}): {out_mp4}"
         )
 
     def _load_plan(self, plan_id: str) -> EditPlan:

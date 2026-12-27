@@ -520,15 +520,15 @@ export const SceneStage: React.FC<{ plan: any }> = ({ plan }) => {
         </AbsoluteFill>
       )}
 
-      {/* Background music: full energy for music-driven teasers, ducked for voiceover */}
-      {media.musicUrl && <Audio src={staticFile(media.musicUrl)} volume={musicVol} loop />}
+      {/* Background music & SFX (muted automatically when merging extracted original soundtrack via FFmpeg) */}
+      {!plan?.mute_internal_audio && media.musicUrl && <Audio src={staticFile(media.musicUrl)} volume={musicVol} loop />}
 
-      {/* Sparse beat-locked SFX cues */}
-      {(media.sfx || []).map((cue: any, idx: number) => (
-        <Sequence key={idx} from={Math.max(0, Math.round((cue.at_sec || 0) * fps))}>
-          <Audio src={staticFile(cue.url)} volume={0.55} />
-        </Sequence>
-      ))}
+      {!plan?.mute_internal_audio &&
+        (media.sfx || []).map((cue: any, idx: number) => (
+          <Sequence key={idx} from={Math.max(0, Math.round((cue.at_sec || 0) * fps))}>
+            <Audio src={staticFile(cue.url)} volume={0.55} />
+          </Sequence>
+        ))}
     </>
   );
 };

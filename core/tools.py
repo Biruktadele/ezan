@@ -445,6 +445,7 @@ class JarvisTools:
         accent_color: str = "#00E5FF",
         feedback: str = "",
         quality: str = "preview",
+        audio_path: str = "",
     ) -> str:
         return self.video_studio.execute(
             action=action,
@@ -464,6 +465,7 @@ class JarvisTools:
             accent_color=accent_color,
             feedback=feedback,
             quality=quality,
+            audio_path=audio_path,
         )
 
     @property
@@ -1342,6 +1344,7 @@ class JarvisTools:
                 accent_color=str(arguments.get("accent_color", "#00E5FF") or "#00E5FF"),
                 feedback=str(arguments.get("feedback", "") or ""),
                 quality=str(arguments.get("quality", "preview") or "preview"),
+                audio_path=str(arguments.get("audio_path", "") or ""),
             )
         elif tool_name == "video_edit":
             extra = arguments.get("extra_paths")
@@ -2214,12 +2217,13 @@ AVAILABLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "video_studio",
-            "description": "Hybrid AI Video Studio (FFmpeg + Gemini Auto-Planner recognizing ALL 3 built-in templates, 134+ community Remotion FX templates, 500+ MLT/Kdenlive filters & 58 transitions + live Kdenlive + live Remotion Studio + inline MP4 preview rendering & iterative revision). Actions: status, list_templates, list_effects, list_assets, add_asset, prepare_proxy, plan_edit, revise_plan, render_preview, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio.",
+            "description": "Hybrid AI Video Studio (FFmpeg + Gemini Auto-Planner recognizing ALL templates, 131+ community FX, 546+ MLT filters + original reference soundtrack extraction/silent edit/FFmpeg merge + live Kdenlive + live Remotion Studio + inline MP4 preview & revision). Actions: status, list_templates, list_effects, list_assets, add_asset, extract_audio, merge_audio, prepare_proxy, plan_edit, revise_plan, render_preview, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "Video studio action name (see tool description)."},
                     "input_path": {"type": "string", "description": "Primary source video, image, or asset file path."},
+                    "audio_path": {"type": "string", "description": "Optional extracted original soundtrack WAV/MP3 path (for merge_audio or silent render_preview + FFmpeg mux)."},
                     "extra_paths": {"type": "array", "items": {"type": "string"}, "description": "Additional video/image paths for mixed or image-only storyboards."},
                     "goal": {"type": "string", "description": "Editing goal for Gemini planner (plan_edit)."},
                     "feedback": {"type": "string", "description": "Revision instructions for updating an existing edit plan (revise_plan)."},
