@@ -43,10 +43,10 @@ class TestObsidianVault(unittest.TestCase):
             self.assertIn("01 - Daily Logs/2026-12-23.md", or_res)
 
             # Duplicated heading inside content should be stripped cleanly
-            vault.append_note("birthdays/biruk.md", "## Birth Day\nDecember 28", heading="## Birth Day")
-            bd_text = (Path(tmp) / "birthdays" / "biruk.md").read_text(encoding="utf-8")
-            self.assertEqual(bd_text.lower().count("## birth day"), 1)
-            self.assertIn("December 28", bd_text)
+            vault.append_note("events/sample.md", "## Special Date\nMay 15", heading="## Special Date")
+            ev_text = (Path(tmp) / "events" / "sample.md").read_text(encoding="utf-8")
+            self.assertEqual(ev_text.lower().count("## special date"), 1)
+            self.assertIn("May 15", ev_text)
 
 
 if __name__ == "__main__":

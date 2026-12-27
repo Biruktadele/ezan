@@ -47,6 +47,13 @@ data/tiktok_audit.jsonl
 data/tiktok_tokens.json
 data/reddit_audit.jsonl
 data/claude_audit.jsonl
+data/video_studio/proxies/
+data/video_studio/plans/
+data/video_studio/renders/
+data/video_studio/kdenlive/
+data/video_studio/assets/files/
+video_studio/remotion/node_modules/
+video_studio/remotion/out/
 data/*.session
 data/*.session-journal
 *.session

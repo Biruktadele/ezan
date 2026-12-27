@@ -2,17 +2,21 @@
 Obsidian Vault & Local Notes Integration (Week 03).
 
 Provides sandboxed read, search, and append operations against Biruk's
-Obsidian vault (`/home/biruk/Documents/biruk Jornal`), strictly blocking
+Obsidian vault (configured via `EZAN_OBSIDIAN_VAULT` env var), strictly blocking
 any path traversal outside the vault root.
 """
 
 import difflib
+import os
 import re
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-DEFAULT_VAULT_PATH = Path("/home/biruk/Documents/biruk Jornal")
+from core.llm_providers import load_dotenv_file
+
+load_dotenv_file()
+DEFAULT_VAULT_PATH = Path(os.environ.get("EZAN_OBSIDIAN_VAULT") or (Path.home() / "Documents" / "Obsidian"))
 
 
 class ObsidianVault:

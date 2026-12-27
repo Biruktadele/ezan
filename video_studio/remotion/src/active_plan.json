@@ -1,0 +1,52 @@
+{
+  "plan_id": "plan_bc5cf0c4",
+  "title": "ASTU Connect v2 Launch Promo",
+  "template_id": "promo_card",
+  "source_video": "",
+  "proxy_video": "",
+  "headline": "ASTU Connect v2 is Here",
+  "subheadline": "The Future of Campus Connectivity",
+  "cta_text": "Stay Connected",
+  "accent_color": "#00E5FF",
+  "duration_sec": 10.0,
+  "clips": [
+    {
+      "start_sec": 0.0,
+      "end_sec": 3.5,
+      "label": "Dynamic Intro Reveal",
+      "zoom": 1.1
+    },
+    {
+      "start_sec": 3.5,
+      "end_sec": 7.0,
+      "label": "Feature Interface Showcase",
+      "zoom": 1.0
+    },
+    {
+      "start_sec": 7.0,
+      "end_sec": 10.0,
+      "label": "CTA Outro Card",
+      "zoom": 1.2
+    }
+  ],
+  "captions": [
+    {
+      "start_sec": 0.5,
+      "end_sec": 3.0,
+      "text": "The wait is finally over."
+    },
+    {
+      "start_sec": 3.5,
+      "end_sec": 6.5,
+      "text": "Experience ASTU Connect v2."
+    },
+    {
+      "start_sec": 7.0,
+      "end_sec": 9.5,
+      "text": "Download the update now."
+    }
+  ],
+  "sfx_cues": [],
+  "music_asset_id": "",
+  "rationale": "This plan condenses the 15s source into a high-impact 10s vertical reel. It uses the promo_card template to ensure the headline and CTA are the focal points, utilizing the requested accent color for brand consistency and rapid-fire captions to maintain viewer engagement."
+}

@@ -1,0 +1,629 @@
+"""
+AI Video Studio Orchestrator for EZAN (Option C: FFmpeg + Gemini Planner + Kdenlive + Remotion).
+
+Pipeline:
+  1. Local Proxy & Transcript (`prepare_proxy`):
+       FFmpeg generates a lightweight 360p proxy + `faster-whisper` (CPU int8)
+       produces a timestamped transcript JSON (fast, private, free).
+  2. Gemini AI Video Planner (`plan_edit`):
+       Sends proxy metadata + transcript + `assets/manifest.json` + available
+       templates to Gemini (`gemini-3-flash-preview`, fallback `gemini-3.5-flash-lite`)
+       and validates the returned JSON Edit Plan strictly with Pydantic.
+  3. Asset & Template Library (`list_assets`, `add_asset`, `list_templates`):
+       Structured manifest with type/mood/duration/license tags so the AI picks
+       only real, registered assets.
+  4. Live Preview #1 — Kdenlive MLT XML (`build_kdenlive`, `open_kdenlive`):
+       Compiles any validated Edit Plan into a real multi-track `.kdenlive` XML
+       project and launches Kdenlive live so Biruk watches & tweaks every track.
+  5. Live Preview #2 — Remotion Studio (`sync_remotion_plan`, `open_remotion_studio`):
+       Writes the active Edit Plan to `video_studio/remotion/src/active_plan.json`
+       so Remotion Studio hot-reloads animated Reels/TikTok/Promo templates LIVE!
+
+Security:
+  - Strictly `shell=False` for every subprocess call.
+  - Validates all local media/asset paths via `validate_file_path` (blocks .env/.session/keys).
+  - Never overwrites source footage.
+  - Secrets masked in all outputs and errors.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional, Tuple
+
+import requests
+from pydantic import BaseModel, Field
+
+from config import BASE_DIR, DATA_DIR
+from core.llm_providers import load_dotenv_file
+from core.security import clamp_int, redact_secrets, validate_file_path
+
+STUDIO_DATA_DIR = DATA_DIR / "video_studio"
+ASSETS_DIR = STUDIO_DATA_DIR / "assets"
+ASSET_FILES_DIR = ASSETS_DIR / "files"
+MANIFEST_PATH = ASSETS_DIR / "manifest.json"
+PROXIES_DIR = STUDIO_DATA_DIR / "proxies"
+PLANS_DIR = STUDIO_DATA_DIR / "plans"
+KDENLIVE_DIR = STUDIO_DATA_DIR / "kdenlive"
+RENDERS_DIR = STUDIO_DATA_DIR / "renders"
+REMOTION_DIR = BASE_DIR / "video_studio" / "remotion"
+REMOTION_ACTIVE_PLAN = REMOTION_DIR / "src" / "active_plan.json"
+
+PLANNER_MODELS = ("gemini-3-flash-preview", "gemini-3.5-flash-lite")
+_ALLOWED_MEDIA_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".mp3", ".wav", ".m4a", ".png", ".jpg", ".jpeg", ".cube"}
+_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+TEMPLATES: Dict[str, Dict[str, Any]] = {
+    "viral_reel": {
+        "id": "viral_reel",
+        "name": "Viral Reel / TikTok",
+        "aspect": "9:16",
+        "width": 1080,
+        "height": 1920,
+        "fps": 30,
+        "best_for": "Short vertical reels, TikToks, hooks, bold animated captions, fast cuts.",
+        "composition_id": "ViralReel",
+    },
+    "tech_explainer": {
+        "id": "tech_explainer",
+        "name": "Tech Explainer",
+        "aspect": "16:9",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "best_for": "YouTube tutorials, demos, software walkthroughs, lower-thirds & clean captions.",
+        "composition_id": "TechExplainer",
+    },
+    "promo_card": {
+        "id": "promo_card",
+        "name": "Branded Promo Card",
+        "aspect": "9:16",
+        "width": 1080,
+        "height": 1920,
+        "fps": 30,
+        "best_for": "Product launches (e.g. ASTU Connect / EZAN), kinetic headlines, badge & CTA.",
+        "composition_id": "PromoCard",
+    },
+}
+
+
+class EditClip(BaseModel):
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    label: str = "clip"
+    zoom: float = Field(default=1.0, ge=1.0, le=1.5)
+
+
+class CaptionItem(BaseModel):
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    text: str
+
+
+class SfxCue(BaseModel):
+    at_sec: float = Field(ge=0.0)
+    asset_id: str
+    note: str = ""
+
+
+class EditPlan(BaseModel):
+    plan_id: str
+    title: str
+    template_id: Literal["viral_reel", "tech_explainer", "promo_card"] = "viral_reel"
+    source_video: str = ""
+    proxy_video: str = ""
+    headline: str = ""
+    subheadline: str = ""
+    cta_text: str = "Stay Connected"
+    accent_color: str = "#00E5FF"
+    duration_sec: float = Field(default=15.0, gt=0.0, le=3600.0)
+    clips: List[EditClip] = Field(default_factory=list)
+    captions: List[CaptionItem] = Field(default_factory=list)
+    sfx_cues: List[SfxCue] = Field(default_factory=list)
+    music_asset_id: str = ""
+    rationale: str = ""
+
+
+def _safe_id(raw: str, fallback: str = "item") -> str:
+    cleaned = _SAFE_ID_RE.sub("_", str(raw or "").strip()).strip("_")
+    return cleaned[:48] or fallback
+
+
+def _fmt_tc(seconds: float) -> str:
+    s = max(0.0, float(seconds))
+    hrs = int(s // 3600)
+    mins = int((s % 3600) // 60)
+    secs = s % 60
+    return f"{hrs:02d}:{mins:02d}:{secs:06.3f}"
+
+
+def probe_duration_sec(video_path: Path) -> float:
+    """Return video duration in seconds via ffprobe (fallback 15.0)."""
+    if not shutil.which("ffprobe"):
+        return 15.0
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(video_path),
+            ],
+            capture_output=True, text=True, timeout=15, shell=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return max(0.5, round(float(proc.stdout.strip()), 2))
+    except Exception:
+        pass
+    return 15.0
+
+
+def build_kdenlive_xml(plan: EditPlan, out_path: Path) -> Path:
+    """Compile a validated EditPlan into a clean multi-track MLT/.kdenlive XML project."""
+    tpl = TEMPLATES[plan.template_id]
+    fps = int(tpl["fps"])
+    total_frames = max(fps, int(round(plan.duration_sec * fps)))
+
+    mlt = ET.Element("mlt", {
+        "LC_NUMERIC": "C",
+        "version": "7.22.0",
+        "title": plan.title,
+        "producer": "main_bin",
+    })
+    ET.SubElement(mlt, "profile", {
+        "description": f"EZAN {tpl['name']} ({tpl['aspect']})",
+        "width": str(tpl["width"]),
+        "height": str(tpl["height"]),
+        "progressive": "1",
+        "sample_aspect_num": "1",
+        "sample_aspect_den": "1",
+        "display_aspect_num": str(tpl["width"]),
+        "display_aspect_den": str(tpl["height"]),
+        "frame_rate_num": str(fps),
+        "frame_rate_den": "1",
+        "colorspace": "709",
+    })
+
+    # Producer for primary footage (if provided)
+    src_id = "producer_src"
+    if plan.source_video:
+        p = ET.SubElement(mlt, "producer", {"id": src_id, "in": "0", "out": str(total_frames - 1)})
+        ET.SubElement(p, "property", {"name": "resource"}).text = plan.source_video
+        ET.SubElement(p, "property", {"name": "kdenlive:clipname"}).text = Path(plan.source_video).name
+
+    # Color background producer (guarantees valid playable timeline even without footage)
+    bg = ET.SubElement(mlt, "producer", {"id": "bg_slate", "in": "0", "out": str(total_frames - 1)})
+    ET.SubElement(bg, "property", {"name": "resource"}).text = "#06101c"
+    ET.SubElement(bg, "property", {"name": "mlt_service"}).text = "color"
+
+    # Main video playlist
+    playlist_v = ET.SubElement(mlt, "playlist", {"id": "playlist_video_1"})
+    if plan.source_video and plan.clips:
+        for clip in plan.clips:
+            in_f = max(0, int(round(clip.start_sec * fps)))
+            out_f = max(in_f + 1, int(round(clip.end_sec * fps)) - 1)
+            entry = ET.SubElement(playlist_v, "entry", {"producer": src_id, "in": str(in_f), "out": str(out_f)})
+            if clip.label:
+                ET.SubElement(entry, "property", {"name": "kdenlive:comment"}).text = clip.label
+    elif plan.source_video:
+        ET.SubElement(playlist_v, "entry", {"producer": src_id, "in": "0", "out": str(total_frames - 1)})
+    else:
+        ET.SubElement(playlist_v, "entry", {"producer": "bg_slate", "in": "0", "out": str(total_frames - 1)})
+
+    # Metadata/marker playlist for captions & plan notes
+    playlist_cap = ET.SubElement(mlt, "playlist", {"id": "playlist_captions"})
+    for idx, cap in enumerate(plan.captions):
+        c_prod_id = f"cap_{idx}"
+        in_f = max(0, int(round(cap.start_sec * fps)))
+        out_f = max(in_f + 1, int(round(cap.end_sec * fps)) - 1)
+        cp = ET.SubElement(mlt, "producer", {"id": c_prod_id, "in": "0", "out": str(out_f - in_f)})
+        ET.SubElement(cp, "property", {"name": "mlt_service"}).text = "qtext"
+        ET.SubElement(cp, "property", {"name": "text"}).text = cap.text
+        ET.SubElement(cp, "property", {"name": "fgcolour"}).text = "#ffffffff"
+        ET.SubElement(cp, "property", {"name": "bgcolour"}).text = "#00000099"
+        ET.SubElement(playlist_cap, "entry", {"producer": c_prod_id, "in": "0", "out": str(out_f - in_f)})
+
+    tractor = ET.SubElement(mlt, "tractor", {"id": "maintractor", "in": "0", "out": str(total_frames - 1)})
+    ET.SubElement(tractor, "track", {"producer": "playlist_video_1"})
+    if plan.captions:
+        ET.SubElement(tractor, "track", {"producer": "playlist_captions"})
+    ET.SubElement(tractor, "property", {"name": "kdenlive:docproperties.ezan_plan_id"}).text = plan.plan_id
+    ET.SubElement(tractor, "property", {"name": "kdenlive:docproperties.ezan_template"}).text = plan.template_id
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ET.indent(mlt, space="  ")
+    tree = ET.ElementTree(mlt)
+    tree.write(out_path, encoding="utf-8", xml_declaration=True)
+    return out_path
+
+
+class VideoStudio:
+    """Unified Hybrid AI Video Studio (FFmpeg + Gemini Planner + Kdenlive + Remotion)."""
+
+    def __init__(
+        self,
+        base_dir: Path = BASE_DIR,
+        data_dir: Path = STUDIO_DATA_DIR,
+        remotion_dir: Path = REMOTION_DIR,
+    ):
+        load_dotenv_file()
+        self.base_dir = Path(base_dir)
+        self.data_dir = Path(data_dir)
+        self.assets_dir = self.data_dir / "assets"
+        self.asset_files_dir = self.assets_dir / "files"
+        self.manifest_path = self.assets_dir / "manifest.json"
+        self.proxies_dir = self.data_dir / "proxies"
+        self.plans_dir = self.data_dir / "plans"
+        self.kdenlive_dir = self.data_dir / "kdenlive"
+        self.renders_dir = self.data_dir / "renders"
+        self.remotion_dir = Path(remotion_dir)
+        self.remotion_active_plan = self.remotion_dir / "src" / "active_plan.json"
+
+    def _validate_media(self, raw_path: str) -> Tuple[bool, Optional[Path], Optional[str]]:
+        ok, target, err = validate_file_path(raw_path, base_dir=self.base_dir, mode="read")
+        if not ok or target is None:
+            return False, None, err or "Invalid path."
+        if target.suffix.lower() not in _ALLOWED_MEDIA_EXTS:
+            return False, None, f"Unsupported media/asset extension: '{target.suffix}'."
+        if not target.is_file():
+            return False, None, f"File does not exist: {target}"
+        return True, target, None
+
+    # ── Asset & Template Manifest ───────────────────────────────────────────
+
+    def _load_manifest(self) -> List[Dict[str, Any]]:
+        if not self.manifest_path.is_file():
+            return []
+        try:
+            data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save_manifest(self, items: List[Dict[str, Any]]) -> None:
+        self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.manifest_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        os.replace(tmp, self.manifest_path)
+
+    def execute(
+        self,
+        action: str,
+        input_path: str = "",
+        goal: str = "",
+        template_id: str = "",
+        plan_id: str = "",
+        asset_type: str = "",
+        mood: str = "",
+        tags: str = "",
+        license_info: str = "owned",
+        title: str = "",
+        headline: str = "",
+        subheadline: str = "",
+        cta_text: str = "Stay Connected",
+        accent_color: str = "#00E5FF",
+    ) -> str:
+        act = (action or "").strip().lower()
+        try:
+            if act == "status":
+                return self._status()
+            if act == "list_templates":
+                return self._list_templates()
+            if act == "list_assets":
+                return self._list_assets(asset_type=asset_type, mood=mood)
+            if act == "add_asset":
+                return self._add_asset(input_path=input_path, asset_type=asset_type, mood=mood, tags=tags, license_info=license_info)
+            if act == "prepare_proxy":
+                return self._prepare_proxy(input_path=input_path)
+            if act == "plan_edit":
+                return self._plan_edit(
+                    input_path=input_path, goal=goal, template_id=template_id,
+                    title=title, headline=headline, subheadline=subheadline,
+                    cta_text=cta_text, accent_color=accent_color,
+                )
+            if act == "build_kdenlive":
+                return self._build_kdenlive(plan_id=plan_id)
+            if act == "open_kdenlive":
+                return self._open_kdenlive(plan_id=plan_id)
+            if act == "sync_remotion":
+                return self._sync_remotion(plan_id=plan_id)
+            if act == "open_remotion_studio":
+                return self._open_remotion_studio()
+            if act == "list_plans":
+                return self._list_plans()
+            return (
+                f"[ERROR] Unknown video_studio action '{action}'. Use: status, list_templates, "
+                "list_assets, add_asset, prepare_proxy, plan_edit, list_plans, "
+                "build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio."
+            )
+        except Exception as exc:
+            return f"[ERROR] video_studio '{act}' failed: {redact_secrets(str(exc))}"
+
+    def _status(self) -> str:
+        kden = shutil.which("kdenlive")
+        rem_ready = (self.remotion_dir / "node_modules").is_dir()
+        assets = self._load_manifest()
+        plans = list(self.plans_dir.glob("*.json")) if self.plans_dir.is_dir() else []
+        return (
+            "EZAN AI Video Studio Status\n"
+            f"- FFmpeg: {'OK' if shutil.which('ffmpeg') else 'MISSING'}\n"
+            f"- Kdenlive: {kden if kden else 'NOT INSTALLED (run: sudo pacman -S kdenlive)'}\n"
+            f"- Remotion Studio: {'READY' if rem_ready else 'Scaffolded (run npm install in video_studio/remotion)'}\n"
+            f"- Templates: {len(TEMPLATES)} ({', '.join(TEMPLATES)})\n"
+            f"- Registered Assets: {len(assets)}\n"
+            f"- Saved Edit Plans: {len(plans)}\n"
+            f"- Gemini Key Configured: {bool((os.environ.get('GEMINI_API_KEY') or '').strip())}"
+        )
+
+    def _list_templates(self) -> str:
+        lines = [f"Video Studio Templates ({len(TEMPLATES)}):"]
+        for t in TEMPLATES.values():
+            lines.append(f"- [{t['id']}] {t['name']} ({t['aspect']}, {t['width']}x{t['height']}@{t['fps']}fps) — {t['best_for']}")
+        return "\n".join(lines)
+
+    def _list_assets(self, asset_type: str = "", mood: str = "") -> str:
+        items = self._load_manifest()
+        if asset_type:
+            t = asset_type.strip().lower()
+            items = [i for i in items if str(i.get("type", "")).lower() == t]
+        if mood:
+            m = mood.strip().lower()
+            items = [i for i in items if m in str(i.get("mood", "")).lower()]
+        if not items:
+            return "No matching assets in manifest yet. Add assets with video_studio(action='add_asset', ...)."
+        lines = [f"Registered Assets ({len(items)}):"]
+        for it in items:
+            lines.append(f"- [{it['id']} | {it['type']} | mood={it.get('mood','any')}] {it['name']} ({it.get('license','owned')})")
+        return "\n".join(lines)
+
+    def _add_asset(self, input_path: str, asset_type: str, mood: str, tags: str, license_info: str) -> str:
+        ok, src, err = self._validate_media(input_path)
+        if not ok or src is None:
+            return f"[BLOCKED] {err}"
+        atype = _safe_id(asset_type or "sfx", "sfx").lower()
+        dest_dir = self.asset_files_dir / atype
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        asset_id = f"{atype}_{_safe_id(src.stem)}_{uuid.uuid4().hex[:4]}"
+        dest = dest_dir / f"{asset_id}{src.suffix.lower()}"
+        shutil.copy2(src, dest)
+        entry = {
+            "id": asset_id,
+            "name": src.name,
+            "type": atype,
+            "mood": (mood or "neutral").strip().lower(),
+            "tags": [t.strip().lower() for t in (tags or "").split(",") if t.strip()],
+            "license": (license_info or "owned").strip(),
+            "duration_sec": probe_duration_sec(dest) if atype in ("music", "sfx", "overlay") else 0.0,
+            "path": str(dest),
+        }
+        items = self._load_manifest()
+        items.append(entry)
+        self._save_manifest(items)
+        return f"[SUCCESS] Registered asset '{asset_id}' ({atype}) -> {dest}"
+
+    def _prepare_proxy(self, input_path: str) -> str:
+        ok, src, err = self._validate_media(input_path)
+        if not ok or src is None:
+            return f"[BLOCKED] {err}"
+        if not shutil.which("ffmpeg"):
+            return "[ERROR] ffmpeg not found."
+        self.proxies_dir.mkdir(parents=True, exist_ok=True)
+        stem = _safe_id(src.stem, "clip")
+        proxy_out = self.proxies_dir / f"{stem}_360p.mp4"
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(src),
+                "-vf", "scale=-2:360",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "32",
+                "-c:a", "aac", "-b:a", "64k", "-ac", "1",
+                str(proxy_out),
+            ],
+            capture_output=True, text=True, timeout=180, shell=False,
+        )
+        if proc.returncode != 0:
+            return f"[ERROR] Proxy encoding failed: {proc.stderr[-300:]}"
+
+        transcript: List[Dict[str, Any]] = []
+        tr_path = self.proxies_dir / f"{stem}_transcript.json"
+        try:
+            from faster_whisper import WhisperModel
+            wm = WhisperModel("base.en", device="cpu", compute_type="int8")
+            segs, _ = wm.transcribe(str(proxy_out))
+            for seg in segs:
+                transcript.append({
+                    "start_sec": round(float(seg.start), 2),
+                    "end_sec": round(float(seg.end), 2),
+                    "text": seg.text.strip(),
+                })
+        except Exception:
+            pass
+        tr_path.write_text(json.dumps(transcript, indent=2), encoding="utf-8")
+        dur = probe_duration_sec(src)
+        return (
+            f"[SUCCESS] Prepared lightweight proxy ({dur}s):\n"
+            f"- Proxy: {proxy_out} ({proxy_out.stat().st_size // 1024} KB)\n"
+            f"- Transcript segments: {len(transcript)} ({tr_path})"
+        )
+
+    def _call_gemini_planner(self, prompt_text: str) -> Dict[str, Any]:
+        api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY not set in .env.")
+        last_err = ""
+        for model_name in PLANNER_MODELS:
+            try:
+                resp = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
+                    params={"key": api_key},
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
+                        "generationConfig": {
+                            "temperature": 0.2,
+                            "responseMimeType": "application/json",
+                        },
+                    },
+                    timeout=35,
+                )
+                if resp.status_code != 200:
+                    last_err = f"{model_name} HTTP {resp.status_code}"
+                    continue
+                raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(raw)
+            except Exception as exc:
+                last_err = f"{model_name}: {redact_secrets(str(exc))}"
+        raise RuntimeError(f"Gemini video planner failed: {last_err}")
+
+    def _plan_edit(
+        self,
+        input_path: str,
+        goal: str,
+        template_id: str,
+        title: str,
+        headline: str,
+        subheadline: str,
+        cta_text: str,
+        accent_color: str,
+    ) -> str:
+        src_path = ""
+        dur = 15.0
+        transcript_text = "[]"
+        if input_path:
+            ok, resolved, err = self._validate_media(input_path)
+            if not ok or resolved is None:
+                return f"[BLOCKED] {err}"
+            src_path = str(resolved)
+            dur = probe_duration_sec(resolved)
+            tr_file = self.proxies_dir / f"{_safe_id(resolved.stem, 'clip')}_transcript.json"
+            if tr_file.is_file():
+                transcript_text = tr_file.read_text(encoding="utf-8")[:6000]
+
+        chosen_tpl = template_id.strip().lower() if template_id.strip().lower() in TEMPLATES else "viral_reel"
+        assets = self._load_manifest()
+        plan_id = f"plan_{uuid.uuid4().hex[:8]}"
+
+        prompt = (
+            "You are EZAN's expert video editor planner. Return ONLY a JSON object matching this schema:\n"
+            '{"title": str, "template_id": "viral_reel"|"tech_explainer"|"promo_card", '
+            '"headline": str, "subheadline": str, "cta_text": str, "accent_color": "#hex", '
+            '"duration_sec": float, "clips": [{"start_sec": float, "end_sec": float, "label": str, "zoom": 1.0-1.3}], '
+            '"captions": [{"start_sec": float, "end_sec": float, "text": str}], '
+            '"sfx_cues": [{"at_sec": float, "asset_id": str, "note": str}], '
+            '"music_asset_id": str, "rationale": str}\n\n'
+            f"User goal: {goal or 'Create an engaging, crisp social media edit'}\n"
+            f"Preferred template: {chosen_tpl}\n"
+            f"Source duration (sec): {dur}\n"
+            f"Available templates: {json.dumps(list(TEMPLATES.keys()))}\n"
+            f"Registered assets: {json.dumps([{'id': a['id'], 'type': a['type'], 'mood': a.get('mood')} for a in assets])}\n"
+            f"Transcript JSON: {transcript_text}\n"
+            f"Overrides -> title={title or 'auto'}, headline={headline or 'auto'}, subheadline={subheadline or 'auto'}, cta={cta_text}, accent={accent_color}"
+        )
+
+        raw_plan = self._call_gemini_planner(prompt)
+        raw_plan["plan_id"] = plan_id
+        raw_plan["source_video"] = src_path
+        if title:
+            raw_plan["title"] = title
+        if headline:
+            raw_plan["headline"] = headline
+        if subheadline:
+            raw_plan["subheadline"] = subheadline
+        if raw_plan.get("template_id") not in TEMPLATES:
+            raw_plan["template_id"] = chosen_tpl
+        if not raw_plan.get("duration_sec") or float(raw_plan["duration_sec"]) <= 0:
+            raw_plan["duration_sec"] = dur
+        # Keep only registered asset IDs (prevent hallucinated IDs!)
+        valid_ids = {a["id"] for a in assets}
+        raw_plan["sfx_cues"] = [c for c in (raw_plan.get("sfx_cues") or []) if c.get("asset_id") in valid_ids]
+        if raw_plan.get("music_asset_id") not in valid_ids:
+            raw_plan["music_asset_id"] = ""
+
+        plan = EditPlan.model_validate(raw_plan)
+        self.plans_dir.mkdir(parents=True, exist_ok=True)
+        plan_file = self.plans_dir / f"{plan.plan_id}.json"
+        plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+
+        # Immediately sync to Remotion active_plan.json if scaffold exists so live preview hot-reloads!
+        if self.remotion_active_plan.parent.is_dir():
+            self.remotion_active_plan.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+
+        return (
+            f"[SUCCESS] Created Edit Plan '{plan.plan_id}' ({plan.template_id}, {plan.duration_sec}s)\n"
+            f"- Title: {plan.title}\n"
+            f"- Headline: {plan.headline}\n"
+            f"- Clips: {len(plan.clips)} | Captions: {len(plan.captions)} | SFX cues: {len(plan.sfx_cues)}\n"
+            f"- Rationale: {plan.rationale}\n"
+            f"- Saved: {plan_file}\n"
+            f"- Next: video_studio(action='build_kdenlive', plan_id='{plan.plan_id}') or open_remotion_studio."
+        )
+
+    def _load_plan(self, plan_id: str) -> EditPlan:
+        pid = _safe_id(plan_id, "")
+        if not pid:
+            plans = sorted(self.plans_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if self.plans_dir.is_dir() else []
+            if not plans:
+                raise FileNotFoundError("No edit plans found. Run plan_edit first.")
+            target = plans[0]
+        else:
+            target = self.plans_dir / f"{pid}.json"
+        if not target.is_file():
+            raise FileNotFoundError(f"Edit plan '{plan_id}' not found.")
+        return EditPlan.model_validate_json(target.read_text(encoding="utf-8"))
+
+    def _list_plans(self) -> str:
+        if not self.plans_dir.is_dir():
+            return "No saved edit plans yet."
+        plans = sorted(self.plans_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not plans:
+            return "No saved edit plans yet."
+        lines = [f"Saved Edit Plans ({len(plans)}):"]
+        for p in plans[:15]:
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                lines.append(f"- [{data.get('plan_id')}] ({data.get('template_id')}, {data.get('duration_sec')}s) {data.get('title')}")
+            except Exception:
+                lines.append(f"- [{p.stem}]")
+        return "\n".join(lines)
+
+    def _build_kdenlive(self, plan_id: str = "") -> str:
+        plan = self._load_plan(plan_id)
+        out = self.kdenlive_dir / f"{plan.plan_id}.kdenlive"
+        build_kdenlive_xml(plan, out)
+        return f"[SUCCESS] Built live Kdenlive MLT project: {out} (template={plan.template_id}, {len(plan.clips)} clip(s), {len(plan.captions)} caption(s))."
+
+    def _open_kdenlive(self, plan_id: str = "") -> str:
+        kden = shutil.which("kdenlive")
+        if not kden:
+            return "[ERROR] Kdenlive is not installed yet. Run: sudo pacman -S kdenlive"
+        plan = self._load_plan(plan_id)
+        out = self.kdenlive_dir / f"{plan.plan_id}.kdenlive"
+        if not out.is_file():
+            build_kdenlive_xml(plan, out)
+        subprocess.Popen([kden, str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, shell=False)
+        return f"[SUCCESS] Launched Kdenlive live with project: {out}"
+
+    def _sync_remotion(self, plan_id: str = "") -> str:
+        plan = self._load_plan(plan_id)
+        self.remotion_active_plan.parent.mkdir(parents=True, exist_ok=True)
+        self.remotion_active_plan.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+        return f"[SUCCESS] Synced plan '{plan.plan_id}' to Remotion Studio ({self.remotion_active_plan}) — live preview will hot-reload!"
+
+    def _open_remotion_studio(self) -> str:
+        if not (self.remotion_dir / "node_modules").is_dir():
+            return f"[ERROR] Remotion dependencies not installed. Run: cd {self.remotion_dir} && npm install"
+        subprocess.Popen(
+            ["npm", "run", "dev"],
+            cwd=str(self.remotion_dir),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            shell=False,
+        )
+        return "[SUCCESS] Started Remotion Studio live preview (http://localhost:3000)!"

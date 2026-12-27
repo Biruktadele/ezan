@@ -56,6 +56,7 @@ class JarvisTools:
         self._tiktok = None
         self._reddit = None
         self._claude = None
+        self._video_studio = None
 
     @property
     def video_editor(self):
@@ -415,6 +416,48 @@ class JarvisTools:
             model=model,
             timeout=timeout,
             confirm=confirm,
+        )
+
+    @property
+    def video_studio(self):
+        """Lazy-loaded Option C AI Video Studio (FFmpeg + Gemini + Kdenlive + Remotion)."""
+        if self._video_studio is None:
+            from core.video_studio import VideoStudio
+            self._video_studio = VideoStudio(base_dir=self.workspace_dir)
+        return self._video_studio
+
+    def video_studio_run(
+        self,
+        action: str,
+        input_path: str = "",
+        goal: str = "",
+        template_id: str = "",
+        plan_id: str = "",
+        asset_type: str = "",
+        mood: str = "",
+        tags: str = "",
+        license_info: str = "owned",
+        title: str = "",
+        headline: str = "",
+        subheadline: str = "",
+        cta_text: str = "Stay Connected",
+        accent_color: str = "#00E5FF",
+    ) -> str:
+        return self.video_studio.execute(
+            action=action,
+            input_path=input_path,
+            goal=goal,
+            template_id=template_id,
+            plan_id=plan_id,
+            asset_type=asset_type,
+            mood=mood,
+            tags=tags,
+            license_info=license_info,
+            title=title,
+            headline=headline,
+            subheadline=subheadline,
+            cta_text=cta_text,
+            accent_color=accent_color,
         )
 
     @property
@@ -1273,6 +1316,23 @@ class JarvisTools:
                 timeout=clamp_int(arguments.get("timeout", 120), default=120, min_val=15, max_val=300),
                 confirm=bool(arguments.get("confirm", False)),
             )
+        elif tool_name == "video_studio":
+            return self.video_studio_run(
+                action=arguments.get("action", "status"),
+                input_path=str(arguments.get("input_path", "") or ""),
+                goal=str(arguments.get("goal", "") or ""),
+                template_id=str(arguments.get("template_id", "") or ""),
+                plan_id=str(arguments.get("plan_id", "") or ""),
+                asset_type=str(arguments.get("asset_type", "") or ""),
+                mood=str(arguments.get("mood", "") or ""),
+                tags=str(arguments.get("tags", "") or ""),
+                license_info=str(arguments.get("license_info", "owned") or "owned"),
+                title=str(arguments.get("title", "") or ""),
+                headline=str(arguments.get("headline", "") or ""),
+                subheadline=str(arguments.get("subheadline", "") or ""),
+                cta_text=str(arguments.get("cta_text", "Stay Connected") or "Stay Connected"),
+                accent_color=str(arguments.get("accent_color", "#00E5FF") or "#00E5FF"),
+            )
         elif tool_name == "video_edit":
             extra = arguments.get("extra_paths")
             return self.video_edit(
@@ -1333,6 +1393,7 @@ class JarvisTools:
         "tiktok_control",
         "reddit_control",
         "claude_delegate",
+        "video_studio",
         "video_edit",
     }
 
@@ -2136,6 +2197,33 @@ AVAILABLE_TOOLS = [
                     "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) when mode='execute'."}
                 },
                 "required": ["prompt"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "video_studio",
+            "description": "Hybrid AI Video Studio (FFmpeg proxy/transcript + Gemini JSON Edit Plan + live Kdenlive MLT XML + live Remotion Studio templates + asset manifest). Actions: status, list_templates, list_assets, add_asset, prepare_proxy, plan_edit, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "Video studio action name (see tool description)."},
+                    "input_path": {"type": "string", "description": "Source video or asset file path."},
+                    "goal": {"type": "string", "description": "Editing goal for Gemini planner (plan_edit)."},
+                    "template_id": {"type": "string", "description": "'viral_reel' (9:16), 'tech_explainer' (16:9), or 'promo_card' (9:16)."},
+                    "plan_id": {"type": "string", "description": "Saved edit plan ID (optional — defaults to latest)."},
+                    "asset_type": {"type": "string", "description": "Asset category: 'sfx', 'music', 'lut', 'logo', or 'overlay'."},
+                    "mood": {"type": "string", "description": "Asset mood tag (e.g. 'energetic', 'calm', 'tech')."},
+                    "tags": {"type": "string", "description": "Comma-separated tags for add_asset."},
+                    "license_info": {"type": "string", "description": "Asset license note (default 'owned')."},
+                    "title": {"type": "string", "description": "Optional project title override."},
+                    "headline": {"type": "string", "description": "Optional headline override."},
+                    "subheadline": {"type": "string", "description": "Optional subheadline override."},
+                    "cta_text": {"type": "string", "description": "Call-to-action badge text."},
+                    "accent_color": {"type": "string", "description": "Accent hex color (default '#00E5FF')."}
+                },
+                "required": ["action"]
             }
         }
     }
