@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from config import (
     AUTO_RESTORE_SESSION,
+    LLM_NUM_CTX,
     OLLAMA_HOST,
     OLLAMA_KEEP_ALIVE,
     VISION_CONF_THRESHOLD,
@@ -62,7 +63,12 @@ def _warmup_active_model():
     """Pre-load the active LLM into RTX 4070 VRAM in the background to remove cold-start latency."""
     try:
         import ollama
-        ollama.chat(model=_brain.model, messages=[], keep_alive=OLLAMA_KEEP_ALIVE)
+        ollama.chat(
+            model=_brain.model,
+            messages=[],
+            keep_alive=OLLAMA_KEEP_ALIVE,
+            options={"num_ctx": LLM_NUM_CTX},
+        )
     except Exception:
         pass
 
@@ -101,17 +107,51 @@ class SessionRestoreRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=128)
 
 
+class ModelConfigRequest(BaseModel):
+    mode: Optional[str] = Field(default=None, max_length=32)
+    localModel: Optional[str] = Field(default=None, max_length=128)
+    cloudProvider: Optional[str] = Field(default=None, max_length=32)
+    cloudModel: Optional[str] = Field(default=None, max_length=128)
+
+
 @app.get("/health")
 def health():
     return {
         "ok": True,
         "model": _brain.model,
+        "llmMode": _brain.router.mode,
+        "activeProvider": _brain.last_provider,
         "sessionId": _brain.session_id,
         "sessionTitle": _brain.session_title,
         "ollamaConnected": check_ollama_online(),
         "dbReady": True,
         "chromaReady": _rag_memory is not None,
     }
+
+
+@app.get("/api/model")
+def get_model_config():
+    return {"ok": True, **_brain.get_model_status(list_local_models=True)}
+
+
+@app.post("/api/model")
+def update_model_config(body: ModelConfigRequest):
+    with _lock:
+        try:
+            if body.localModel:
+                _brain.set_local_model(body.localModel)
+            status = _brain.router.configure(
+                mode=body.mode,
+                local_model=body.localModel,
+                cloud_provider=body.cloudProvider,
+                cloud_model=body.cloudModel,
+            )
+            status["lastProvider"] = _brain.last_provider
+            status["lastModel"] = _brain.last_model
+            status["lastRouteReason"] = _brain.last_route_reason
+            return {"ok": True, **status}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
 
 
 @app.get("/api/messages")
@@ -240,17 +280,34 @@ async def chat_stream(body: ChatRequest, request: Request):
             def on_tool(fn_name: str, fn_args: Dict[str, Any]):
                 emit({"type": "tool_start", "tool": fn_name, "args": fn_args})
 
-            emit({"type": "status", "status": "GENERATING", "model": _brain.model})
+            decision = _brain.router.route(
+                user_prompt,
+                is_greeting=is_simple_greeting_or_ack(user_prompt),
+            )
+            emit({
+                "type": "status",
+                "status": "GENERATING",
+                "model": decision.model,
+                "provider": decision.provider,
+                "routeReason": decision.reason,
+            })
             for token in _brain.stream_response(
                 augmented,
                 on_tool_call=on_tool,
                 user_display_text=user_prompt,
             ):
-                emit({"type": "chunk", "content": token, "model": _brain.model})
+                emit({
+                    "type": "chunk",
+                    "content": token,
+                    "model": _brain.last_model,
+                    "provider": _brain.last_provider,
+                })
 
             emit({
                 "type": "done",
-                "model": _brain.model,
+                "model": _brain.last_model,
+                "provider": _brain.last_provider,
+                "routeReason": _brain.last_route_reason,
                 "sessionId": _brain.session_id,
                 "sessionTitle": _brain.session_title,
             })

@@ -47,6 +47,86 @@ class JarvisTools:
         self._delegator = None
         self._vault = None
         self._monitor = None
+        self._comms = None
+        self._video_editor = None
+
+    @property
+    def video_editor(self):
+        """Lazy-loaded VideoEditor for local FFmpeg + faster-whisper video editing."""
+        if self._video_editor is None:
+            from core.video_editor import VideoEditor
+            self._video_editor = VideoEditor(base_dir=self.workspace_dir)
+        return self._video_editor
+
+    def video_edit(
+        self,
+        action: str,
+        input_path: str,
+        output_path: str = "",
+        start: str = "",
+        end: str = "",
+        preset: str = "vertical",
+        audio_format: str = "mp3",
+        extra_paths: list | None = None,
+        crf: int = 28,
+        speed: float = 1.5,
+        reencode: bool = False,
+        burn_in: bool = True,
+    ) -> str:
+        return self.video_editor.execute_action(
+            action=action,
+            input_path=input_path,
+            output_path=output_path,
+            start=start,
+            end=end,
+            preset=preset,
+            audio_format=audio_format,
+            extra_paths=extra_paths,
+            crf=crf,
+            speed=speed,
+            reencode=reencode,
+            burn_in=burn_in,
+        )
+
+    @property
+    def comms(self):
+        """Lazy-loaded CommsManager for IMAP/SMTP email & draft-first DM handling."""
+        if self._comms is None:
+            from core.comms import CommsManager
+            self._comms = CommsManager()
+        return self._comms
+
+    def triage_inbox(self, limit: int = 10, unread_only: bool = False, search_query: str = "", folder: str = "INBOX") -> str:
+        return self.comms.triage_inbox(limit=limit, unread_only=unread_only, search_query=search_query, folder=folder)
+
+    def read_email(self, uid: str, folder: str = "INBOX") -> str:
+        return self.comms.read_email(uid=uid, folder=folder)
+
+    def draft_message(
+        self,
+        channel: str,
+        recipient: str,
+        body: str,
+        subject: str = "",
+        cc: str = "",
+        platform: str = "",
+        reply_to_uid: str = "",
+    ) -> str:
+        return self.comms.draft_message(
+            channel=channel,
+            recipient=recipient,
+            body=body,
+            subject=subject,
+            cc=cc,
+            platform=platform,
+            reply_to_uid=reply_to_uid,
+        )
+
+    def manage_drafts(self, action: str = "list", draft_id: str = "", channel: str = "", confirm: bool = False) -> str:
+        return self.comms.manage_drafts(action=action, draft_id=draft_id, channel=channel, confirm=confirm)
+
+    def triage_dms(self, platform: str = "all", limit: int = 10) -> str:
+        return self.comms.triage_dms(platform=platform, limit=limit)
 
     @property
     def vault(self):
@@ -756,6 +836,53 @@ class JarvisTools:
             )
         elif tool_name == "get_proactive_alerts":
             return self.get_proactive_alerts(notify=bool(arguments.get("notify", False)))
+        elif tool_name == "triage_inbox":
+            return self.triage_inbox(
+                limit=clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=30),
+                unread_only=bool(arguments.get("unread_only", False)),
+                search_query=arguments.get("search_query", ""),
+                folder=arguments.get("folder", "INBOX"),
+            )
+        elif tool_name == "read_email":
+            return self.read_email(uid=str(arguments.get("uid", "")), folder=arguments.get("folder", "INBOX"))
+        elif tool_name == "draft_message":
+            return self.draft_message(
+                channel=arguments.get("channel", "email"),
+                recipient=arguments.get("recipient", ""),
+                body=arguments.get("body", ""),
+                subject=arguments.get("subject", ""),
+                cc=arguments.get("cc", ""),
+                platform=arguments.get("platform", ""),
+                reply_to_uid=str(arguments.get("reply_to_uid", "")),
+            )
+        elif tool_name == "manage_drafts":
+            return self.manage_drafts(
+                action=arguments.get("action", "list"),
+                draft_id=arguments.get("draft_id", ""),
+                channel=arguments.get("channel", ""),
+                confirm=bool(arguments.get("confirm", False)),
+            )
+        elif tool_name == "triage_dms":
+            return self.triage_dms(
+                platform=arguments.get("platform", "all"),
+                limit=clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=30),
+            )
+        elif tool_name == "video_edit":
+            extra = arguments.get("extra_paths")
+            return self.video_edit(
+                action=arguments.get("action", "info"),
+                input_path=arguments.get("input_path", ""),
+                output_path=arguments.get("output_path", ""),
+                start=str(arguments.get("start", "")),
+                end=str(arguments.get("end", "")),
+                preset=arguments.get("preset", "vertical"),
+                audio_format=arguments.get("audio_format", "mp3"),
+                extra_paths=extra if isinstance(extra, list) else None,
+                crf=clamp_int(arguments.get("crf", 28), default=28, min_val=18, max_val=35),
+                speed=float(arguments.get("speed", 1.5) or 1.5),
+                reencode=bool(arguments.get("reencode", False)),
+                burn_in=bool(arguments.get("burn_in", True)),
+            )
         else:
             return f"[ERROR] Unknown tool: {tool_name}"
 
@@ -788,6 +915,12 @@ class JarvisTools:
         "append_note",
         "manage_reminder",
         "get_proactive_alerts",
+        "triage_inbox",
+        "read_email",
+        "draft_message",
+        "manage_drafts",
+        "triage_dms",
+        "video_edit",
     }
 
 
@@ -1298,6 +1431,115 @@ AVAILABLE_TOOLS = [
                     "notify": {"type": "boolean", "description": "Whether to also send desktop notifications (default false)."}
                 },
                 "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "triage_inbox",
+            "description": "List, search, and prioritize recent or unread emails from Biruk's IMAP inbox (e.g. Gmail). Never modifies or sends mail.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": "Max emails to return (default 10, max 30)."},
+                    "unread_only": {"type": "boolean", "description": "If true, only list unread emails."},
+                    "search_query": {"type": "string", "description": "Optional text search filter."},
+                    "folder": {"type": "string", "description": "Mailbox folder (default 'INBOX')."}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_email",
+            "description": "Read the full plain-text content of an email by numeric UID returned from triage_inbox.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "uid": {"type": "string", "description": "Numeric IMAP UID of the email."},
+                    "folder": {"type": "string", "description": "Mailbox folder (default 'INBOX')."}
+                },
+                "required": ["uid"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "draft_message",
+            "description": "Save a pending email or DM draft locally (draft-first safety; NEVER sends externally).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "channel": {"type": "string", "description": "'email' or 'dm'."},
+                    "recipient": {"type": "string", "description": "Email address or DM handle."},
+                    "body": {"type": "string", "description": "Message body text."},
+                    "subject": {"type": "string", "description": "Email subject line (for channel='email')."},
+                    "cc": {"type": "string", "description": "Optional comma-separated Cc emails."},
+                    "platform": {"type": "string", "description": "Optional DM platform label (e.g. 'telegram', 'instagram', 'discord')."},
+                    "reply_to_uid": {"type": "string", "description": "Optional IMAP UID being replied to."}
+                },
+                "required": ["channel", "recipient", "body"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_drafts",
+            "description": "List, delete, or send saved email/DM drafts. Sending requires explicit user confirmation (confirm=true).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "'list' (default), 'send', or 'delete'."},
+                    "draft_id": {"type": "string", "description": "Draft ID (e.g. 'drf_1234abcd') for send/delete."},
+                    "channel": {"type": "string", "description": "Optional filter: 'email' or 'dm'."},
+                    "confirm": {"type": "boolean", "description": "Must be true ONLY after Biruk explicitly approves sending."}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "triage_dms",
+            "description": "Read recent incoming Telegram (personal account or Bot API) and/or Instagram (official Graph API) DMs with sender IDs so replies can be drafted safely via draft_message.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "platform": {"type": "string", "description": "'all' (default), 'telegram', or 'instagram'."},
+                    "limit": {"type": "integer", "description": "Max DMs per platform (default 10, max 30)."}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "video_edit",
+            "description": "Edit local video/audio files using FFmpeg and faster-whisper (info, trim, resize 9:16/1:1/16:9/720p, extract_audio, concat, compress, speed, or auto-caption with optional burn-in). Never overwrites the source file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "'info', 'trim', 'resize', 'extract_audio', 'concat', 'compress', 'speed', or 'caption'."},
+                    "input_path": {"type": "string", "description": "Path to the input video or audio file."},
+                    "output_path": {"type": "string", "description": "Optional output file path (defaults to suffixed sibling file)."},
+                    "start": {"type": "string", "description": "Start timestamp for trim (seconds or HH:MM:SS)."},
+                    "end": {"type": "string", "description": "Optional end timestamp for trim (seconds or HH:MM:SS)."},
+                    "preset": {"type": "string", "description": "Resize preset: 'vertical' (9:16/reel/tiktok), 'square' (1:1), 'landscape' (16:9), or '720p'."},
+                    "audio_format": {"type": "string", "description": "Audio format for extract_audio: 'mp3' or 'wav'."},
+                    "extra_paths": {"type": "array", "items": {"type": "string"}, "description": "Additional clip paths to append for concat."},
+                    "crf": {"type": "integer", "description": "H.264 CRF quality for compress (18–35, default 28)."},
+                    "speed": {"type": "number", "description": "Playback speed factor for speed action (0.25–4.0, default 1.5)."},
+                    "reencode": {"type": "boolean", "description": "Re-encode for frame-accurate trim (default false)."},
+                    "burn_in": {"type": "boolean", "description": "Burn generated SRT captions onto video (default true)."}
+                },
+                "required": ["action", "input_path"]
             }
         }
     }

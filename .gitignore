@@ -36,6 +36,11 @@ data/sessions/
 data/faces/
 data/snapshots/
 data/schedules.json
+data/comms_drafts.json
+data/*.session
+data/*.session-journal
+*.session
+*.session-journal
 tests/*.wav
 tests/temp_*
 

@@ -4,7 +4,7 @@ const { httpCheck } = require("./backendBridge.cjs");
 const OLLAMA_HOST = "127.0.0.1";
 const OLLAMA_PORT = 11434;
 const API_PORT = 8000;
-const PREFERRED_MODELS = ["qwen2.5:7b-instruct-q4_K_M", "dolphin-llama3:8b"];
+const PREFERRED_MODELS = ["qwen3.5:9b", "qwen2.5:7b-instruct-q4_K_M", "dolphin-llama3:8b"];
 
 const activeRequests = new Map();
 
@@ -178,9 +178,12 @@ async function startAiChatStream(sender, { requestId, messages = [], model = nul
 
   emit({ type: "status", status: "PROCESSING_REQUEST", model: selectedModel });
 
+  const isThinkingModel = /qwen3|deepseek-r1/i.test(selectedModel || "");
   const body = JSON.stringify({
     model: selectedModel,
     stream: true,
+    ...(isThinkingModel ? { think: false } : {}),
+    options: { num_ctx: 12288, temperature: 0.3 },
     messages: [
       {
         role: "system",

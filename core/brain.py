@@ -17,9 +17,11 @@ from config import (
     LLM_MODEL,
     LLM_NUM_CTX,
     LLM_TEMPERATURE,
+    LLM_THINK,
     MIN_RECENT_MESSAGES,
     OLLAMA_KEEP_ALIVE,
 )
+from core.llm_providers import ModelRouter
 from core.session_memory import (
     SessionMemoryManager,
     compact_history,
@@ -117,6 +119,15 @@ _LEAKED_SECTION_RE = re.compile(
     re.IGNORECASE,
 )
 _INTERNAL_CTX_RE = re.compile(r"<internal_context>[\s\S]*?</internal_context>", re.IGNORECASE)
+_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>\s*", re.IGNORECASE)
+
+
+def _thinking_kwargs(model: str) -> Dict[str, Any]:
+    """Return Ollama `think` kwarg for reasoning-capable model families."""
+    low = (model or "").lower()
+    if any(tag in low for tag in ("qwen3", "deepseek-r1")):
+        return {"think": LLM_THINK}
+    return {}
 _LEAKED_TOOL_RESULT_RE = re.compile(
     r"(?:^|\n)\[(?:TOOL RESULT for [^\]]+|NOTICE)\]\s*:?(?:\n(?!\s*\n).*)*",
     re.IGNORECASE,
@@ -194,7 +205,8 @@ def sanitize_user_output(text: str) -> str:
     """Remove any leaked prompt wrappers or raw tool-call JSON from model output."""
     if not text:
         return ""
-    cleaned = _INTERNAL_CTX_RE.sub("", text)
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    cleaned = _INTERNAL_CTX_RE.sub("", cleaned)
     cleaned = _LEAKED_SECTION_RE.sub("", cleaned)
     cleaned = _LEAKED_TOOL_RESULT_RE.sub("", cleaned)
     cleaned = _LEAKED_INSTRUCTION_RE.sub("\n", cleaned)
@@ -232,12 +244,17 @@ class AssistantBrain:
         auto_restore: bool = False,
         max_context_tokens: int = CONTEXT_TOKEN_LIMIT,
         compact_target_tokens: int = CONTEXT_COMPACT_TARGET,
+        router: Optional[ModelRouter] = None,
     ):
         self.model = model
         self.enable_tools = enable_tools
         self.persist_session = persist_session or auto_restore or (session_id is not None)
         self.max_context_tokens = max_context_tokens
         self.compact_target_tokens = compact_target_tokens
+        self.router = router or ModelRouter(local_model=self.model)
+        self.last_provider: str = "ollama"
+        self.last_model: str = self.model
+        self.last_route_reason: str = "init"
 
         if session_memory is not None:
             self.session_memory = session_memory
@@ -249,6 +266,7 @@ class AssistantBrain:
         self.tools = JarvisTools(session_memory=self.session_memory)
         # Dolphin / Llama 3 base models don't have native Ollama tool templates, use few-shot prompt tools
         self.native_tools_supported = not ("dolphin" in self.model.lower() or "llama" in self.model.lower())
+        self._think_kwargs = _thinking_kwargs(self.model)
 
         self.history: List[Dict[str, Any]] = []
         self.session_id: Optional[str] = None
@@ -403,6 +421,7 @@ When answering questions normally without tools, respond directly in clean, well
             ],
             keep_alive=OLLAMA_KEEP_ALIVE,
             options={"num_ctx": LLM_NUM_CTX, "temperature": 0.1},
+            **self._think_kwargs,
         )
         return (resp.get("message", {}).get("content") or "").strip()
 
@@ -667,6 +686,85 @@ When answering questions normally without tools, respond directly in clean, well
         )
         return augmented_prompt
 
+    def set_local_model(self, model_name: str) -> None:
+        """Switch the active local Ollama model and update tool/thinking flags."""
+        clean = (model_name or "").strip()
+        if not clean:
+            return
+        prev_native = self.native_tools_supported
+        self.model = clean
+        self.router.local_model = clean
+        self.native_tools_supported = not ("dolphin" in clean.lower() or "llama" in clean.lower())
+        self._think_kwargs = _thinking_kwargs(clean)
+        if prev_native != self.native_tools_supported and self.history:
+            sys_prompt = self.history[0].get("content", "")
+            self._init_system_prompt()
+            if len(self.history) == 1 and sys_prompt and not self.native_tools_supported:
+                pass
+
+    def get_model_status(self, list_local_models: bool = False) -> Dict[str, Any]:
+        """Return router/provider status (safe — contains no API keys)."""
+        status = self.router.status(list_local_models=list_local_models)
+        status["lastProvider"] = self.last_provider
+        status["lastModel"] = self.last_model
+        status["lastRouteReason"] = self.last_route_reason
+        return status
+
+    def _run_cloud_turn(
+        self,
+        provider_name: str,
+        cloud_model: str,
+        on_tool_call: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> Generator[str, None, None]:
+        """Execute a single turn (with optional local tool calls) on a cloud provider."""
+        provider = self.router.get_provider(provider_name)
+        tools_spec = AVAILABLE_TOOLS if self.enable_tools else None
+        resp = provider.chat(
+            model=cloud_model,
+            messages=_with_live_time(self.history),
+            tools=tools_spec,
+            temperature=LLM_TEMPERATURE,
+        )
+        msg = resp.get("message", {}) or {}
+        tool_calls = msg.get("tool_calls") or []
+
+        if tool_calls:
+            norm_calls = _normalize_tool_calls_list(tool_calls)
+            self.history.append({
+                "role": "assistant",
+                "content": msg.get("content") or "",
+                "tool_calls": norm_calls,
+            })
+            for tc in norm_calls:
+                fn_name = tc["function"]["name"]
+                fn_args = tc["function"].get("arguments", {})
+                if on_tool_call:
+                    on_tool_call(fn_name, fn_args)
+                tool_out = self.tools.execute(fn_name, fn_args)
+                self.history.append({
+                    "role": "tool",
+                    "content": tool_out,
+                    "name": fn_name,
+                })
+
+            final_tokens: List[str] = []
+            for t in provider.stream_chat(
+                model=cloud_model,
+                messages=_with_live_time(self.history),
+                temperature=LLM_TEMPERATURE,
+            ):
+                if t:
+                    final_tokens.append(t)
+                    yield t
+            clean_final = sanitize_user_output("".join(final_tokens)) or "Done, sir."
+            self.history.append({"role": "assistant", "content": clean_final})
+            return
+
+        content = sanitize_user_output(msg.get("content") or "")
+        self.history.append({"role": "assistant", "content": content})
+        for token in re.findall(r"\S+|\s+", content):
+            yield token
+
     def stream_response(
         self,
         prompt: str,
@@ -683,8 +781,15 @@ When answering questions normally without tools, respond directly in clean, well
 
         effective_user_text = (user_display_text if user_display_text is not None else prompt).strip()
         is_greeting = is_simple_greeting_or_ack(effective_user_text)
+        decision = self.router.route(effective_user_text, is_greeting=is_greeting)
+        effective_prompt = prompt
+        if decision.cleaned_prompt != effective_user_text and prompt.strip().startswith(("@cloud", "/cloud", "@online", "@local", "/local")):
+            effective_prompt = decision.cleaned_prompt
+        self.last_provider = decision.provider
+        self.last_model = decision.model
+        self.last_route_reason = decision.reason
 
-        user_msg: Dict[str, Any] = {"role": "user", "content": prompt}
+        user_msg: Dict[str, Any] = {"role": "user", "content": effective_prompt}
         if user_display_text is not None:
             user_msg["display_content"] = user_display_text
         self.history.append(user_msg)
@@ -692,6 +797,24 @@ When answering questions normally without tools, respond directly in clean, well
 
         try:
             chat_opts = {"num_ctx": LLM_NUM_CTX, "temperature": LLM_TEMPERATURE}
+
+            # --- PATH 0: Hybrid / Cloud Route (safe fallback to local Ollama on error) ---
+            if decision.provider in ("gemini", "openai_compat"):
+                emitted_any = False
+                cloud_history_len = len(self.history)
+                try:
+                    for token in self._run_cloud_turn(decision.provider, decision.model, on_tool_call=on_tool_call):
+                        emitted_any = True
+                        yield token
+                    return
+                except Exception as exc:
+                    if emitted_any:
+                        raise
+                    # Roll back any partial cloud tool state and fall back cleanly to local Ollama
+                    del self.history[cloud_history_len:]
+                    self.last_provider = "ollama"
+                    self.last_model = self.model
+                    self.last_route_reason = f"cloud_fallback:{type(exc).__name__}"
 
             # Fast streaming path for pure greetings/acks (skips tool schema overhead)
             if is_greeting:
@@ -712,6 +835,7 @@ When answering questions normally without tools, respond directly in clean, well
                     stream=True,
                     keep_alive=OLLAMA_KEEP_ALIVE,
                     options=chat_opts,
+                    **self._think_kwargs,
                 )
                 parts: List[str] = []
                 for chunk in greet_stream:
@@ -732,6 +856,7 @@ When answering questions normally without tools, respond directly in clean, well
                         tools=AVAILABLE_TOOLS,
                         keep_alive=OLLAMA_KEEP_ALIVE,
                         options=chat_opts,
+                        **self._think_kwargs,
                     )
                     msg = response.get("message", {})
                     tool_calls = msg.get("tool_calls")
@@ -761,6 +886,7 @@ When answering questions normally without tools, respond directly in clean, well
                             stream=True,
                             keep_alive=OLLAMA_KEEP_ALIVE,
                             options=chat_opts,
+                            **self._think_kwargs,
                         )
                         final_tokens = []
                         for chunk in final_stream:
@@ -795,6 +921,7 @@ When answering questions normally without tools, respond directly in clean, well
                 messages=_with_live_time(self.history),
                 keep_alive=OLLAMA_KEEP_ALIVE,
                 options=chat_opts,
+                **self._think_kwargs,
             )
             content = (response.get("message", {}).get("content") or "").strip()
 
@@ -825,6 +952,7 @@ When answering questions normally without tools, respond directly in clean, well
                     messages=_with_live_time(self.history),
                     keep_alive=OLLAMA_KEEP_ALIVE,
                     options=chat_opts,
+                    **self._think_kwargs,
                 )
                 final_clean = sanitize_user_output(final_resp.get("message", {}).get("content") or "")
                 if not final_clean:

@@ -392,6 +392,144 @@ const MessageItem = memo(function MessageItem({
   );
 });
 
+const API_BASE = "http://127.0.0.1:8000";
+const ROUTING_MODES = ["local", "hybrid", "cloud"];
+
+function ModelSwitcher({ activeModel }) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const wrapRef = useRef(null);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/model`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.ok) setStatus(data);
+      }
+    } catch {
+      // Backend offline — keep fallback badge
+    }
+  }, []);
+
+  useEffect(() => {
+    loadStatus();
+  }, [loadStatus]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [open]);
+
+  const updateModelConfig = async (patch) => {
+    setSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/model`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.ok) setStatus(data);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const label = status?.defaultModel || activeModel;
+  const mode = status?.mode || "hybrid";
+  if (!label || label === "N/A") return null;
+
+  return (
+    <div ref={wrapRef} className="relative flex items-center">
+      <button
+        type="button"
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (next) loadStatus();
+        }}
+        title="Switch routing mode or model"
+        className="hud-focus hud-meta-label inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-[#071321] border border-[#00E5FF]/25 hover:border-[#00E5FF]/60 transition cursor-pointer max-w-[205px]"
+      >
+        <span className={`uppercase text-[8px] font-bold tracking-wider ${mode === "cloud" ? "text-amber-300" : mode === "hybrid" ? "text-cyan-300" : "text-emerald-300"}`}>
+          {mode}
+        </span>
+        <span className="truncate text-[#C6DCE8]">{label}</span>
+      </button>
+
+      {open && (
+        <div className="absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-[#040c16]/95 border border-[#00E5FF]/35 shadow-xl shadow-black/60 backdrop-blur-md p-2.5 text-[10px] font-mono-hud space-y-2">
+          <div>
+            <div className="text-[9px] uppercase tracking-wider text-[#607B8D] mb-1">Routing Mode</div>
+            <div className="grid grid-cols-3 gap-1">
+              {ROUTING_MODES.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={saving}
+                  onClick={() => updateModelConfig({ mode: m })}
+                  className={`hud-focus py-1 rounded uppercase text-[9px] tracking-wider border transition cursor-pointer ${
+                    mode === m
+                      ? "bg-[#00E5FF]/20 border-[#00E5FF]/70 text-[#E0F7FF]"
+                      : "bg-[#071321]/80 border-[#00E5FF]/15 text-[#7D98A8] hover:border-[#00E5FF]/40"
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {Array.isArray(status?.localModels) && status.localModels.length > 0 && (
+            <div>
+              <div className="text-[9px] uppercase tracking-wider text-[#607B8D] mb-1">Local Model</div>
+              <select
+                value={status.localModel || ""}
+                disabled={saving}
+                onChange={(e) => updateModelConfig({ localModel: e.target.value })}
+                className="w-full rounded bg-[#071321] border border-[#00E5FF]/25 px-1.5 py-1 text-[10px] text-[#DCEEF7] outline-none focus:border-[#00E5FF]/70"
+              >
+                {status.localModels.map((m) => (
+                  <option key={m} value={m} className="bg-[#071321] text-[#DCEEF7]">
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="pt-1 border-t border-[#00E5FF]/15 space-y-1">
+            <div className="text-[9px] uppercase tracking-wider text-[#607B8D]">Cloud Providers</div>
+            <div className="flex items-center justify-between text-[9px]">
+              <span className="text-[#A8C4D4] truncate">Gemini · {status?.providers?.gemini?.model || "gemini-2.5-flash"}</span>
+              <span className={status?.providers?.gemini?.configured ? "text-emerald-300" : "text-[#587282]"}>
+                {status?.providers?.gemini?.configured ? "READY" : "NO KEY"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[9px]">
+              <span className="text-[#A8C4D4] truncate">OpenAI-Compat</span>
+              <span className={status?.providers?.openai_compat?.configured ? "text-emerald-300" : "text-[#587282]"}>
+                {status?.providers?.openai_compat?.configured ? "READY" : "NO KEY"}
+              </span>
+            </div>
+            <div className="text-[8px] text-[#587282] pt-0.5">
+              Tip: prefix <span className="text-[#8EB6CC]">@cloud</span> or <span className="text-[#8EB6CC]">@local</span> per turn.
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ConversationConsole({
   messages = [],
   activeModel = null,
@@ -440,11 +578,7 @@ export default function ConversationConsole({
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" />
           <span className="hud-section-label truncate">Holographic Console</span>
-          {activeModel && activeModel !== "N/A" && (
-            <span className="hud-meta-label px-1.5 py-0.5 rounded bg-[#071321] border border-[#00E5FF]/20 truncate max-w-[160px]">
-              {activeModel}
-            </span>
-          )}
+          <ModelSwitcher activeModel={activeModel} />
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">

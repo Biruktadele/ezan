@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Set, Tuple
 import ollama
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from config import BASE_DIR, LLM_MODEL
+from config import BASE_DIR, LLM_MODEL, LLM_THINK
 
 MAX_DIFF_CHARS = 6500
 MAX_FILE_REVIEW_CHARS = 8000
@@ -161,12 +161,15 @@ def _truncate_text(text: str, max_chars: int) -> Tuple[str, bool]:
 
 
 def _default_llm_chat(model: str, system_prompt: str, user_prompt: str) -> str:
+    low = (model or "").lower()
+    extra = {"think": LLM_THINK} if any(t in low for t in ("qwen3", "deepseek-r1")) else {}
     resp = ollama.chat(
         model=model,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
+        **extra,
     )
     return (resp.get("message", {}).get("content") or "").strip()
 

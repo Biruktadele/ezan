@@ -48,6 +48,7 @@ def print_cli_help():
         ("/remember <fact>", "Store a fact or preference in episodic memory"),
         ("/stats", "Show context token usage and session metrics"),
         ("/compact", "Manually compact & summarize older turns"),
+        ("/model [local|hybrid|cloud]", "View or switch LLM routing mode / model"),
         ("/help", "Show this command reference"),
         ("exit / quit", "Save checkpoint and exit EZAN"),
     ):
@@ -160,6 +161,45 @@ def handle_slash_command(
             print(f"\n[+] Context compacted to ~{s['tokens']}/{s['limit']} tokens.\n    Summary: {summary}")
         else:
             print(f"\n[*] Nothing to compact right now (~{s['tokens']}/{s['limit']} tokens).")
+        return True
+
+    if cmd == "/model":
+        if arg:
+            tokens = arg.split(maxsplit=1)
+            sub = tokens[0].lower()
+            rest = tokens[1].strip() if len(tokens) > 1 else ""
+            try:
+                if sub in ("local", "hybrid", "cloud"):
+                    st = brain.router.configure(mode=sub)
+                    console.print(f"\n[green][+] Routing mode set to [bold]{st['mode'].upper()}[/bold][/green]")
+                elif sub == "use" and rest:
+                    brain.set_local_model(rest)
+                    console.print(f"\n[green][+] Active local model set to [bold]{brain.model}[/bold][/green]")
+                elif sub == "cloud-provider" and rest:
+                    st = brain.router.configure(cloud_provider=rest)
+                    console.print(f"\n[green][+] Preferred cloud provider: [bold]{st['cloudProvider']}[/bold][/green]")
+                elif sub == "cloud-model" and rest:
+                    st = brain.router.configure(cloud_model=rest)
+                    console.print(f"\n[green][+] Cloud model updated (gemini={st['providers']['gemini']['model']}, openai_compat={st['providers']['openai_compat']['model']})[/green]")
+                else:
+                    print("\n[-] Usage: /model [local|hybrid|cloud | use <ollama_model> | cloud-provider <auto|gemini|openai> | cloud-model <name>]")
+                    return True
+            except ValueError as exc:
+                console.print(f"\n[red][-] {exc}[/red]")
+                return True
+
+        st = brain.get_model_status(list_local_models=True)
+        table = Table(title="Multi-Model Brain Status", border_style="cyan", header_style="bold cyan")
+        table.add_column("Setting", style="bold cyan", no_wrap=True)
+        table.add_column("Value", style="white")
+        table.add_row("Routing Mode", f"[bold green]{st['mode'].upper()}[/bold green] (prefixes: @cloud / @local)")
+        table.add_row("Local Model (Ollama)", st["localModel"])
+        gem = st["providers"]["gemini"]
+        oai = st["providers"]["openai_compat"]
+        table.add_row("Gemini Cloud", f"{'[green]READY[/green]' if gem['configured'] else '[dim]NO KEY[/dim]'} · {gem['model']}")
+        table.add_row("OpenAI-Compat Cloud", f"{'[green]READY[/green]' if oai['configured'] else '[dim]NO KEY[/dim]'} · {oai['model']} ({oai['host'] or 'unset'})")
+        table.add_row("Last Route", f"{st['lastProvider']} / {st['lastModel']} ({st['lastRouteReason']})")
+        console.print(table)
         return True
 
     print(f"\n[-] Unknown command '{cmd}'. Type /help for options.")
