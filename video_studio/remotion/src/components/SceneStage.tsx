@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   AbsoluteFill,
   Audio,
+  Easing,
   Img,
   OffthreadVideo,
   Sequence,
@@ -14,17 +15,20 @@ import {
 } from "remotion";
 
 export function usePlanFont(fontUrl?: string) {
-  const [family, setFamily] = useState("system-ui, sans-serif");
+  const [family, setFamily] = useState("Inter, system-ui, -apple-system, sans-serif");
   useEffect(() => {
-    if (!fontUrl) return;
-    const handle = delayRender("Loading EZAN custom font");
+    if (!fontUrl) {
+      setFamily("Inter, system-ui, -apple-system, sans-serif");
+      return;
+    }
+    const handle = delayRender("Loading optional EZAN display font");
     const fontName = "EZANPlanFont";
     const face = new FontFace(fontName, `url(${staticFile(fontUrl)})`);
     face
       .load()
       .then((loaded) => {
         document.fonts.add(loaded);
-        setFamily(`"${fontName}", system-ui, sans-serif`);
+        setFamily(`"${fontName}", Inter, system-ui, sans-serif`);
         continueRender(handle);
       })
       .catch(() => {
@@ -47,29 +51,34 @@ export const SceneStage: React.FC<{ plan: any }> = ({ plan }) => {
   if (active && active.publicUrl) {
     const startF = Math.round((active.start_sec || 0) * fps);
     const endF = Math.max(startF + 1, Math.round((active.end_sec || 3) * fps));
-    const localProgress = Math.max(0, Math.min(1, (frame - startF) / (endF - startF)));
+    const rawProgress = Math.max(0, Math.min(1, (frame - startF) / (endF - startF)));
+    const eased = Easing.inOut(Easing.cubic)(rawProgress);
 
     let scale = 1;
     let tx = 0;
     if (active.motion === "ken_burns_in") {
-      scale = interpolate(localProgress, [0, 1], [1.0, 1.14]);
+      scale = interpolate(eased, [0, 1], [1.0, 1.09]);
     } else if (active.motion === "ken_burns_out") {
-      scale = interpolate(localProgress, [0, 1], [1.14, 1.0]);
+      scale = interpolate(eased, [0, 1], [1.09, 1.0]);
     } else if (active.motion === "pan_left") {
-      scale = 1.12;
-      tx = interpolate(localProgress, [0, 1], [3, -3]);
+      scale = 1.09;
+      tx = interpolate(eased, [0, 1], [2.4, -2.4]);
     } else if (active.motion === "pan_right") {
-      scale = 1.12;
-      tx = interpolate(localProgress, [0, 1], [-3, 3]);
+      scale = 1.09;
+      tx = interpolate(eased, [0, 1], [-2.4, 2.4]);
     }
 
-    const fade = interpolate(localProgress, [0, 0.08, 0.92, 1], [0.2, 1, 1, 0.3]);
+    // Gentle filmic dissolve at scene boundaries
+    const fadeIn = interpolate(frame - startF, [0, 7], [0.25, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+    const fadeOut = interpolate(endF - frame, [0, 7], [0.35, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+    const opacity = Math.min(fadeIn, fadeOut);
+
     const style: React.CSSProperties = {
       width: "100%",
       height: "100%",
       objectFit: "cover",
       transform: `scale(${scale}) translateX(${tx}%)`,
-      opacity: fade,
+      opacity,
     };
 
     if (active.kind === "video") {
@@ -82,35 +91,35 @@ export const SceneStage: React.FC<{ plan: any }> = ({ plan }) => {
   return (
     <>
       {sceneEl && (
-        <AbsoluteFill style={{ overflow: "hidden" }}>
+        <AbsoluteFill style={{ overflow: "hidden", backgroundColor: "#040912" }}>
           {sceneEl}
-          {/* Subtle readability vignette over media */}
+          {/* Subtle cinema edge vignette for contrast without crushing midtones */}
           <AbsoluteFill
             style={{
               background:
-                "linear-gradient(180deg, rgba(2,6,14,0.58) 0%, rgba(2,6,14,0.22) 45%, rgba(2,6,14,0.72) 100%)",
+                "linear-gradient(180deg, rgba(2,6,14,0.42) 0%, rgba(2,6,14,0.06) 38%, rgba(2,6,14,0.08) 66%, rgba(2,6,14,0.68) 100%)",
             }}
           />
         </AbsoluteFill>
       )}
 
-      {/* Registered Transparent Overlay PNG */}
+      {/* Optional transparent overlay PNG (only when explicitly chosen by planner) */}
       {media.overlayUrl && (
         <AbsoluteFill style={{ pointerEvents: "none" }}>
           <Img
             src={staticFile(media.overlayUrl)}
-            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+            style={{ width: "100%", height: "100%", objectFit: "cover", opacity: 0.78 }}
           />
         </AbsoluteFill>
       )}
 
-      {/* Background Music Loop */}
-      {media.musicUrl && <Audio src={staticFile(media.musicUrl)} volume={0.28} loop />}
+      {/* Background music ducked cleanly beneath visuals/voice */}
+      {media.musicUrl && <Audio src={staticFile(media.musicUrl)} volume={0.24} loop />}
 
-      {/* Timed SFX Cues */}
+      {/* Sparse beat-locked SFX cues */}
       {(media.sfx || []).map((cue: any, idx: number) => (
         <Sequence key={idx} from={Math.max(0, Math.round((cue.at_sec || 0) * fps))}>
-          <Audio src={staticFile(cue.url)} volume={0.65} />
+          <Audio src={staticFile(cue.url)} volume={0.55} />
         </Sequence>
       ))}
     </>

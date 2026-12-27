@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { SceneStage, usePlanFont } from "../components/SceneStage";
 
 export const PromoCard: React.FC<{ plan: any }> = ({ plan }) => {
@@ -9,17 +9,23 @@ export const PromoCard: React.FC<{ plan: any }> = ({ plan }) => {
   const accent = plan.accent_color || "#00E5FF";
   const fontFamily = usePlanFont(plan.media?.fontUrl);
 
-  const enter = spring({ frame, fps, config: { damping: 12, stiffness: 120 } });
+  const hasMedia = (plan.scenes || []).some((s: any) => s.publicUrl);
+  const badgeEnter = spring({ frame, fps, config: { mass: 0.6, stiffness: 160, damping: 16, overshootClamping: true } });
+  const headEnter = spring({ frame: frame - 5, fps, config: { mass: 0.8, stiffness: 140, damping: 16, overshootClamping: true } });
+  const ctaEnter = spring({ frame: frame - 10, fps, config: { mass: 0.6, stiffness: 160, damping: 16, overshootClamping: true } });
+
   const activeCaption = (plan.captions || []).find(
     (c: any) => sec >= c.start_sec && sec < c.end_sec
   );
-  const hasMedia = (plan.scenes || []).some((s: any) => s.publicUrl);
+  const headline = (plan.headline || "").trim();
+  const subheadline = (plan.subheadline || "").trim();
+  const cta = (plan.cta_text || "").trim();
 
   return (
     <AbsoluteFill
       style={{
-        background: `radial-gradient(circle at 50% 40%, ${accent}40 0%, #051121 52%, #02050b 100%)`,
-        color: "#F0FBFF",
+        background: `radial-gradient(circle at 50% 35%, ${accent}28 0%, #050f1e 56%, #02050b 100%)`,
+        color: "#F2FAFF",
         fontFamily,
       }}
     >
@@ -29,76 +35,89 @@ export const PromoCard: React.FC<{ plan: any }> = ({ plan }) => {
         style={{
           alignItems: "center",
           justifyContent: "space-between",
-          padding: 80,
+          padding: "110px 68px 180px 68px",
           textAlign: "center",
         }}
       >
-        <div
-          style={{
-            transform: `scale(${enter})`,
-            padding: "14px 36px",
-            borderRadius: 999,
-            border: `2px solid ${accent}aa`,
-            background: "rgba(4, 14, 28, 0.72)",
-            fontSize: 30,
-            letterSpacing: 6,
-            color: accent,
-            fontWeight: 700,
-          }}
-        >
-          {plan.title || "LAUNCH"}
-        </div>
+        {plan.title?.trim() ? (
+          <div
+            style={{
+              opacity: badgeEnter,
+              transform: `translateY(${interpolate(badgeEnter, [0, 1], [-18, 0])}px)`,
+              padding: "10px 28px",
+              borderRadius: 999,
+              border: `1.5px solid ${accent}88`,
+              background: "rgba(4, 14, 28, 0.56)",
+              backdropFilter: "blur(8px)",
+              fontSize: 24,
+              letterSpacing: 4,
+              color: accent,
+              fontWeight: 600,
+            }}
+          >
+            {plan.title}
+          </div>
+        ) : (
+          <div />
+        )}
 
-        <div
-          style={{
-            border: `2px solid ${accent}${hasMedia ? "66" : "aa"}`,
-            borderRadius: 36,
-            padding: "46px 48px",
-            background: hasMedia ? "rgba(4, 14, 28, 0.56)" : "rgba(4, 14, 28, 0.78)",
-            boxShadow: `0 0 60px ${accent}30`,
-            width: "100%",
-          }}
-        >
-          <h1 style={{ fontSize: 84, fontWeight: 900, lineHeight: 1.04, margin: 0, textShadow: `0 4px 24px rgba(0,0,0,0.8)` }}>
-            {plan.headline || "NOW LIVE"}
-          </h1>
-          {plan.subheadline && (
-            <p style={{ fontSize: 38, opacity: 0.9, marginTop: 22, lineHeight: 1.25 }}>
-              {plan.subheadline}
-            </p>
-          )}
-        </div>
+        {(headline || subheadline) && !hasMedia && (
+          <div
+            style={{
+              opacity: headEnter,
+              transform: `translateY(${interpolate(headEnter, [0, 1], [24, 0])}px)`,
+              width: "100%",
+            }}
+          >
+            {headline && (
+              <h1 style={{ fontSize: 82, fontWeight: 800, lineHeight: 1.05, margin: 0, textShadow: "0 6px 28px rgba(0,0,0,0.6)" }}>
+                {headline}
+              </h1>
+            )}
+            {subheadline && (
+              <p style={{ fontSize: 34, opacity: 0.86, marginTop: 20, lineHeight: 1.3 }}>
+                {subheadline}
+              </p>
+            )}
+          </div>
+        )}
 
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 28, width: "100%" }}>
-          {activeCaption && (
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 22, width: "100%" }}>
+          {activeCaption && activeCaption.text?.trim() && (
             <div
               style={{
-                background: "rgba(2, 8, 18, 0.84)",
-                border: `2px solid ${accent}77`,
-                borderRadius: 22,
-                padding: "20px 34px",
+                background: "rgba(3, 10, 20, 0.72)",
+                backdropFilter: "blur(10px)",
+                border: `1px solid ${accent}44`,
+                borderRadius: 18,
+                padding: "18px 32px",
                 fontSize: 40,
-                color: "#E6FAFF",
+                color: "#EFF9FF",
                 fontWeight: 700,
-                maxWidth: "94%",
+                maxWidth: "92%",
+                textShadow: "0 2px 10px rgba(0,0,0,0.65)",
               }}
             >
               {activeCaption.text}
             </div>
           )}
-          <div
-            style={{
-              background: accent,
-              color: "#020810",
-              padding: "22px 60px",
-              borderRadius: 999,
-              fontSize: 38,
-              fontWeight: 900,
-              letterSpacing: 1,
-            }}
-          >
-            {plan.cta_text || "Stay Connected"}
-          </div>
+          {cta && (
+            <div
+              style={{
+                opacity: ctaEnter,
+                transform: `scale(${interpolate(ctaEnter, [0, 1], [0.92, 1])})`,
+                background: accent,
+                color: "#020810",
+                padding: "16px 46px",
+                borderRadius: 999,
+                fontSize: 32,
+                fontWeight: 800,
+                letterSpacing: 0.5,
+              }}
+            >
+              {cta}
+            </div>
+          )}
         </div>
       </AbsoluteFill>
     </AbsoluteFill>

@@ -669,20 +669,30 @@ class VideoStudio:
 
         allowed_sources = [str(p) for p in videos] + [str(p) for p in images]
         prompt = (
-            "You are EZAN's expert adaptive video editor planner. Work brilliantly with WHATEVER "
-            "media resources are available — even if there are only 1-2 images, a short video clip, "
-            "or zero media (use kinetic text cards, Ken Burns zoom/pan, SFX, music, LUT, overlay, and fancy font!).\n"
+            "You are EZAN's SENIOR cinema-grade video director & motion editor (think Apple Keynote / MKBHD / DaVinci Resolve pro).\n"
+            "Work brilliantly with WHATEVER media resources are available — even 1-2 images, a short clip, or zero media.\n\n"
+            "PRO EDITORIAL RULES (follow strictly):\n"
+            "1. HOOK (0-2.5s): Open on the strongest visual immediately; never leave dead air or redundant intro text.\n"
+            "2. PACING: Change scene/framing every 2-4s (9:16) or 4-7s (16:9). Alternate Ken Burns directions (ken_burns_in -> pan_left -> ken_burns_out -> pan_right) so motion feels intentional and fluid.\n"
+            "3. SHOW, DON'T REPEAT: Never repeat the same phrase across headline, subheadline, AND caption. Keep every text element brief (3-7 words) or leave it empty (\"\").\n"
+            "4. SOUND DESIGN: Use at most 1-3 sparse, beat-locked SFX cues on key cuts. Pick music matching mood, or leave music_asset_id=\"\" if user wants silent/clean.\n"
+            "5. STRICT MINIMAL TYPOGRAPHY RULE (CRITICAL):\n"
+            "   - DEFAULT font_asset_id TO \"\" (clean modern sans-serif). Do NOT force a fancy display font!\n"
+            "   - Pick a fancy font_asset_id ONLY when the user explicitly asks for a stylized look OR the genre strongly demands it "
+            "(gaming/pixel -> PressStart2P, cyberpunk/sci-fi -> Orbitron/Syne, bold sports/launch poster -> BebasNeue/Anton, luxury/editorial -> PlayfairDisplay/Cinzel, comic/street -> Bangers/PermanentMarker).\n"
+            "   - If the images/video already speak for themselves or already contain embedded text/logos, keep headline/subheadline/cta_text/captions sparse or \"\" so the visuals breathe.\n"
+            "6. OVERLAY/LUT RESTRAINT: Pick at most one subtle LUT and one overlay ONLY if it enhances the mood; otherwise leave \"\".\n\n"
             "Return ONLY a JSON object matching this schema:\n"
             '{"title": str, "template_id": "viral_reel"|"tech_explainer"|"promo_card", '
             '"headline": str, "subheadline": str, "cta_text": str, "accent_color": "#hex", '
-            '"duration_sec": float, "clips": [{"start_sec": float, "end_sec": float, "label": str, "zoom": 1.0-1.3}], '
+            '"duration_sec": float, "clips": [{"start_sec": float, "end_sec": float, "label": str, "zoom": 1.0-1.15}], '
             '"scenes": [{"kind": "video"|"image"|"text_card", "source": str, "start_sec": float, "end_sec": float, '
             '"motion": "ken_burns_in"|"ken_burns_out"|"pan_left"|"pan_right"|"static", "label": str, "caption": str}], '
             '"captions": [{"start_sec": float, "end_sec": float, "text": str}], '
             '"sfx_cues": [{"at_sec": float, "asset_id": str, "note": str}], '
             '"music_asset_id": str, "font_asset_id": str, "lut_asset_id": str, "overlay_asset_id": str, "rationale": str}\n\n'
             f"Resource mode: {resource_mode}\n"
-            f"User goal: {goal or 'Create an engaging, crisp social media edit'}\n"
+            f"User goal: {goal or 'Create a clean, cinema-grade social media edit with minimal tasteful typography'}\n"
             f"Preferred template: {chosen_tpl}\n"
             f"Target duration (sec): {dur}\n"
             f"Videos provided: {json.dumps([str(p) for p in videos])}\n"
