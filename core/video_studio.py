@@ -92,6 +92,16 @@ TEMPLATES: Dict[str, Dict[str, Any]] = {
         "best_for": "Product launches (e.g. ASTU Connect / EZAN), kinetic headlines, badge & CTA.",
         "composition_id": "PromoCard",
     },
+    "trailer_hype": {
+        "id": "trailer_hype",
+        "name": "Trailer Hype (Boxed Editorial)",
+        "aspect": "9:16",
+        "width": 1080,
+        "height": 1920,
+        "fps": 30,
+        "best_for": "High-contrast teaser trailers: white+crimson boxed reveals, 3-panel split-screen, teal phone showcase, cream flash wipe, ghosted date end card.",
+        "composition_id": "TrailerHype",
+    },
 }
 
 
@@ -239,7 +249,7 @@ def _curated_installed_mlt(filters: List[str]) -> List[str]:
 class EditPlan(BaseModel):
     plan_id: str
     title: str
-    template_id: Literal["viral_reel", "tech_explainer", "promo_card"] = "viral_reel"
+    template_id: Literal["viral_reel", "tech_explainer", "promo_card", "trailer_hype"] = "viral_reel"
     source_video: str = ""
     input_images: List[str] = Field(default_factory=list)
     proxy_video: str = ""
@@ -1030,7 +1040,7 @@ class VideoStudio:
             "6. SMART EFFECTS SELECTION: Select 1-5 matching IDs from the FULL Community Remotion FX library (community_template_refs), 0-3 subtle installed MLT filters (mlt_filters), and 1-2 MLT transitions (mlt_transitions). Explain briefly in effect_notes where each belongs. Do NOT invent IDs outside the provided lists.\n"
             "7. OVERLAY/LUT RESTRAINT: Pick at most one subtle LUT and one overlay ONLY if it enhances the mood; otherwise leave \"\".\n\n"
             "Return ONLY a JSON object matching this schema:\n"
-            '{"title": str, "template_id": "viral_reel"|"tech_explainer"|"promo_card", '
+            '{"title": str, "template_id": "viral_reel"|"tech_explainer"|"promo_card"|"trailer_hype", '
             '"headline": str, "subheadline": str, "cta_text": str, "accent_color": "#hex", '
             '"duration_sec": float, "clips": [{"start_sec": float, "end_sec": float, "label": str, "zoom": 1.0-1.15}], '
             '"scenes": [{"kind": "video"|"image"|"text_card", "source": str, "start_sec": float, "end_sec": float, '

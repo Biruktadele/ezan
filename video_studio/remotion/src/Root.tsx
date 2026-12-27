@@ -4,6 +4,7 @@ import plan from "./active_plan.json";
 import { ViralReel } from "./templates/ViralReel";
 import { TechExplainer } from "./templates/TechExplainer";
 import { PromoCard } from "./templates/PromoCard";
+import { TrailerHype } from "./templates/TrailerHype";
 
 const FPS = 30;
 const durationInFrames = Math.max(FPS * 3, Math.round((plan.duration_sec || 10) * FPS));
@@ -33,6 +34,15 @@ export const RemotionRoot: React.FC = () => {
         id="PromoCard"
         component={PromoCard}
         durationInFrames={durationInFrames}
+        fps={FPS}
+        width={1080}
+        height={1920}
+        defaultProps={{ plan }}
+      />
+      <Composition
+        id="TrailerHype"
+        component={TrailerHype}
+        durationInFrames={567}
         fps={FPS}
         width={1080}
         height={1920}

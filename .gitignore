@@ -58,6 +58,8 @@ data/video_studio/expert_skills/
 video_studio/remotion/node_modules/
 video_studio/remotion/out/
 video_studio/remotion/public/active_media/
+video_studio/remotion/public/trailer_hype/
+data/video_studio/style_templates/
 data/*.session
 data/*.session-journal
 *.session
