@@ -430,6 +430,7 @@ class JarvisTools:
         self,
         action: str,
         input_path: str = "",
+        extra_paths: Optional[List[str]] = None,
         goal: str = "",
         template_id: str = "",
         plan_id: str = "",
@@ -446,6 +447,7 @@ class JarvisTools:
         return self.video_studio.execute(
             action=action,
             input_path=input_path,
+            extra_paths=extra_paths,
             goal=goal,
             template_id=template_id,
             plan_id=plan_id,
@@ -1317,9 +1319,11 @@ class JarvisTools:
                 confirm=bool(arguments.get("confirm", False)),
             )
         elif tool_name == "video_studio":
+            extra = arguments.get("extra_paths")
             return self.video_studio_run(
                 action=arguments.get("action", "status"),
                 input_path=str(arguments.get("input_path", "") or ""),
+                extra_paths=extra if isinstance(extra, list) else None,
                 goal=str(arguments.get("goal", "") or ""),
                 template_id=str(arguments.get("template_id", "") or ""),
                 plan_id=str(arguments.get("plan_id", "") or ""),
@@ -2209,7 +2213,8 @@ AVAILABLE_TOOLS = [
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "Video studio action name (see tool description)."},
-                    "input_path": {"type": "string", "description": "Source video or asset file path."},
+                    "input_path": {"type": "string", "description": "Primary source video, image, or asset file path."},
+                    "extra_paths": {"type": "array", "items": {"type": "string"}, "description": "Additional video/image paths for mixed or image-only storyboards."},
                     "goal": {"type": "string", "description": "Editing goal for Gemini planner (plan_edit)."},
                     "template_id": {"type": "string", "description": "'viral_reel' (9:16), 'tech_explainer' (16:9), or 'promo_card' (9:16)."},
                     "plan_id": {"type": "string", "description": "Saved edit plan ID (optional — defaults to latest)."},

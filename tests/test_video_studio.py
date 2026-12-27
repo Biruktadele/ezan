@@ -83,6 +83,45 @@ class TestVideoStudio(unittest.TestCase):
             kden = studio.execute("build_kdenlive")
             self.assertIn("[SUCCESS]", kden)
 
+    def test_image_only_and_mixed_storyboard_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            img1 = tp / "shot1.png"
+            img2 = tp / "shot2.jpg"
+            img1.write_bytes(b"\x89PNG" + b"0" * 32)
+            img2.write_bytes(b"\xff\xd8\xff" + b"0" * 32)
+            studio = VideoStudio(base_dir=tp, data_dir=tp / "studio", remotion_dir=tp / "remotion")
+
+            fake_plan = {
+                "title": "Two-Photo Story",
+                "template_id": "viral_reel",
+                "headline": "From Just 2 Photos",
+                "duration_sec": 7.0,
+                "scenes": [
+                    {"kind": "image", "source": "/fake/hallucinated.png", "start_sec": 0.0, "end_sec": 3.5, "motion": "ken_burns_in"},
+                ],
+                "captions": [],
+                "sfx_cues": [],
+            }
+            with patch.object(studio, "_call_gemini_planner", return_value=fake_plan):
+                out = studio.execute("plan_edit", input_path=str(img1), extra_paths=[str(img2)], goal="Make a reel")
+                self.assertIn("mode=images_only", out)
+
+            saved = json.loads(next((tp / "studio" / "plans").glob("*.json")).read_text(encoding="utf-8"))
+            # Hallucinated source downgraded safely to text_card
+            self.assertEqual(saved["scenes"][0]["kind"], "text_card")
+            self.assertEqual(saved["scenes"][0]["source"], "")
+            self.assertEqual(len(saved["input_images"]), 2)
+
+            # Empty scenes triggers automatic balanced Ken Burns storyboard for all images
+            with patch.object(studio, "_call_gemini_planner", return_value={"title": "Auto", "template_id": "viral_reel", "scenes": []}):
+                out2 = studio.execute("plan_edit", input_path=str(img1), extra_paths=[str(img2)], goal="Auto storyboard")
+                self.assertIn("Scenes: 2", out2)
+            kden = studio.execute("build_kdenlive")
+            self.assertIn("[SUCCESS]", kden)
+            kden_xml = next((tp / "studio" / "kdenlive").glob("*.kdenlive")).read_text(encoding="utf-8")
+            self.assertIn("qimage", kden_xml)
+
     def test_tool_wiring(self):
         tools = JarvisTools()
         self.assertIn("video_studio", tools.SUPPORTED_TOOLS)

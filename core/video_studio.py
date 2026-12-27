@@ -114,11 +114,22 @@ class SfxCue(BaseModel):
     note: str = ""
 
 
+class StoryboardScene(BaseModel):
+    kind: Literal["video", "image", "text_card"] = "text_card"
+    source: str = ""
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+    motion: Literal["ken_burns_in", "ken_burns_out", "pan_left", "pan_right", "static"] = "ken_burns_in"
+    label: str = ""
+    caption: str = ""
+
+
 class EditPlan(BaseModel):
     plan_id: str
     title: str
     template_id: Literal["viral_reel", "tech_explainer", "promo_card"] = "viral_reel"
     source_video: str = ""
+    input_images: List[str] = Field(default_factory=list)
     proxy_video: str = ""
     headline: str = ""
     subheadline: str = ""
@@ -126,9 +137,13 @@ class EditPlan(BaseModel):
     accent_color: str = "#00E5FF"
     duration_sec: float = Field(default=15.0, gt=0.0, le=3600.0)
     clips: List[EditClip] = Field(default_factory=list)
+    scenes: List[StoryboardScene] = Field(default_factory=list)
     captions: List[CaptionItem] = Field(default_factory=list)
     sfx_cues: List[SfxCue] = Field(default_factory=list)
     music_asset_id: str = ""
+    font_asset_id: str = ""
+    lut_asset_id: str = ""
+    overlay_asset_id: str = ""
     rationale: str = ""
 
 
@@ -204,9 +219,32 @@ def build_kdenlive_xml(plan: EditPlan, out_path: Path) -> Path:
     ET.SubElement(bg, "property", {"name": "resource"}).text = "#06101c"
     ET.SubElement(bg, "property", {"name": "mlt_service"}).text = "color"
 
-    # Main video playlist
+    # Main video / image / text-card storyboard playlist
     playlist_v = ET.SubElement(mlt, "playlist", {"id": "playlist_video_1"})
-    if plan.source_video and plan.clips:
+    if plan.scenes:
+        for idx, sc in enumerate(plan.scenes):
+            in_f = max(0, int(round(sc.start_sec * fps)))
+            out_f = max(in_f + 1, int(round(sc.end_sec * fps)) - 1)
+            seg_len = out_f - in_f
+            if sc.kind == "video" and sc.source:
+                vp_id = f"scene_vid_{idx}"
+                vp = ET.SubElement(mlt, "producer", {"id": vp_id, "in": "0", "out": str(max(total_frames - 1, out_f))})
+                ET.SubElement(vp, "property", {"name": "resource"}).text = sc.source
+                ET.SubElement(vp, "property", {"name": "kdenlive:clipname"}).text = Path(sc.source).name
+                entry = ET.SubElement(playlist_v, "entry", {"producer": vp_id, "in": str(in_f), "out": str(out_f)})
+            elif sc.kind == "image" and sc.source:
+                ip_id = f"scene_img_{idx}"
+                ip = ET.SubElement(mlt, "producer", {"id": ip_id, "in": "0", "out": str(seg_len)})
+                ET.SubElement(ip, "property", {"name": "resource"}).text = sc.source
+                ET.SubElement(ip, "property", {"name": "mlt_service"}).text = "qimage"
+                ET.SubElement(ip, "property", {"name": "length"}).text = str(seg_len + 1)
+                ET.SubElement(ip, "property", {"name": "kdenlive:clipname"}).text = Path(sc.source).name
+                entry = ET.SubElement(playlist_v, "entry", {"producer": ip_id, "in": "0", "out": str(seg_len)})
+            else:
+                entry = ET.SubElement(playlist_v, "entry", {"producer": "bg_slate", "in": "0", "out": str(seg_len)})
+            if sc.label or sc.motion:
+                ET.SubElement(entry, "property", {"name": "kdenlive:comment"}).text = f"{sc.label} [{sc.motion}]".strip()
+    elif plan.source_video and plan.clips:
         for clip in plan.clips:
             in_f = max(0, int(round(clip.start_sec * fps)))
             out_f = max(in_f + 1, int(round(clip.end_sec * fps)) - 1)
@@ -298,6 +336,7 @@ class VideoStudio:
         self,
         action: str,
         input_path: str = "",
+        extra_paths: Optional[List[str]] = None,
         goal: str = "",
         template_id: str = "",
         plan_id: str = "",
@@ -325,7 +364,8 @@ class VideoStudio:
                 return self._prepare_proxy(input_path=input_path)
             if act == "plan_edit":
                 return self._plan_edit(
-                    input_path=input_path, goal=goal, template_id=template_id,
+                    input_path=input_path, extra_paths=extra_paths or [],
+                    goal=goal, template_id=template_id,
                     title=title, headline=headline, subheadline=subheadline,
                     cta_text=cta_text, accent_color=accent_color,
                 )
@@ -484,6 +524,7 @@ class VideoStudio:
     def _plan_edit(
         self,
         input_path: str,
+        extra_paths: List[str],
         goal: str,
         template_id: str,
         title: str,
@@ -492,16 +533,33 @@ class VideoStudio:
         cta_text: str,
         accent_color: str,
     ) -> str:
-        src_path = ""
-        dur = 15.0
-        transcript_text = "[]"
-        if input_path:
-            ok, resolved, err = self._validate_media(input_path)
+        video_exts = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
+        image_exts = {".png", ".jpg", ".jpeg"}
+
+        raw_inputs: List[str] = []
+        if input_path and str(input_path).strip():
+            raw_inputs.append(str(input_path).strip())
+        for ep in (extra_paths or []):
+            if ep and str(ep).strip():
+                raw_inputs.append(str(ep).strip())
+
+        videos: List[Path] = []
+        images: List[Path] = []
+        for rp in raw_inputs:
+            ok, resolved, err = self._validate_media(rp)
             if not ok or resolved is None:
                 return f"[BLOCKED] {err}"
-            src_path = str(resolved)
-            dur = probe_duration_sec(resolved)
-            tr_file = self.proxies_dir / f"{_safe_id(resolved.stem, 'clip')}_transcript.json"
+            ext = resolved.suffix.lower()
+            if ext in video_exts:
+                videos.append(resolved)
+            elif ext in image_exts:
+                images.append(resolved)
+
+        src_path = str(videos[0]) if videos else ""
+        dur = probe_duration_sec(videos[0]) if videos else max(10.0, round(len(images) * 3.5, 1))
+        transcript_text = "[]"
+        if videos:
+            tr_file = self.proxies_dir / f"{_safe_id(videos[0].stem, 'clip')}_transcript.json"
             if tr_file.is_file():
                 transcript_text = tr_file.read_text(encoding="utf-8")[:6000]
 
@@ -509,17 +567,35 @@ class VideoStudio:
         assets = self._load_manifest()
         plan_id = f"plan_{uuid.uuid4().hex[:8]}"
 
+        if videos and images:
+            resource_mode = "mixed_video_and_images"
+        elif videos:
+            resource_mode = "video_only"
+        elif images:
+            resource_mode = "images_only"
+        else:
+            resource_mode = "idea_only_motion_graphics"
+
+        allowed_sources = [str(p) for p in videos] + [str(p) for p in images]
         prompt = (
-            "You are EZAN's expert video editor planner. Return ONLY a JSON object matching this schema:\n"
+            "You are EZAN's expert adaptive video editor planner. Work brilliantly with WHATEVER "
+            "media resources are available — even if there are only 1-2 images, a short video clip, "
+            "or zero media (use kinetic text cards, Ken Burns zoom/pan, SFX, music, LUT, overlay, and fancy font!).\n"
+            "Return ONLY a JSON object matching this schema:\n"
             '{"title": str, "template_id": "viral_reel"|"tech_explainer"|"promo_card", '
             '"headline": str, "subheadline": str, "cta_text": str, "accent_color": "#hex", '
             '"duration_sec": float, "clips": [{"start_sec": float, "end_sec": float, "label": str, "zoom": 1.0-1.3}], '
+            '"scenes": [{"kind": "video"|"image"|"text_card", "source": str, "start_sec": float, "end_sec": float, '
+            '"motion": "ken_burns_in"|"ken_burns_out"|"pan_left"|"pan_right"|"static", "label": str, "caption": str}], '
             '"captions": [{"start_sec": float, "end_sec": float, "text": str}], '
             '"sfx_cues": [{"at_sec": float, "asset_id": str, "note": str}], '
-            '"music_asset_id": str, "rationale": str}\n\n'
+            '"music_asset_id": str, "font_asset_id": str, "lut_asset_id": str, "overlay_asset_id": str, "rationale": str}\n\n'
+            f"Resource mode: {resource_mode}\n"
             f"User goal: {goal or 'Create an engaging, crisp social media edit'}\n"
             f"Preferred template: {chosen_tpl}\n"
-            f"Source duration (sec): {dur}\n"
+            f"Target duration (sec): {dur}\n"
+            f"Videos provided: {json.dumps([str(p) for p in videos])}\n"
+            f"Images provided: {json.dumps([str(p) for p in images])}\n"
             f"Available templates: {json.dumps(list(TEMPLATES.keys()))}\n"
             f"Registered assets: {json.dumps([{'id': a['id'], 'type': a['type'], 'mood': a.get('mood')} for a in assets])}\n"
             f"Transcript JSON: {transcript_text}\n"
@@ -529,6 +605,7 @@ class VideoStudio:
         raw_plan = self._call_gemini_planner(prompt)
         raw_plan["plan_id"] = plan_id
         raw_plan["source_video"] = src_path
+        raw_plan["input_images"] = [str(p) for p in images]
         if title:
             raw_plan["title"] = title
         if headline:
@@ -539,26 +616,64 @@ class VideoStudio:
             raw_plan["template_id"] = chosen_tpl
         if not raw_plan.get("duration_sec") or float(raw_plan["duration_sec"]) <= 0:
             raw_plan["duration_sec"] = dur
+
         # Keep only registered asset IDs (prevent hallucinated IDs!)
         valid_ids = {a["id"] for a in assets}
         raw_plan["sfx_cues"] = [c for c in (raw_plan.get("sfx_cues") or []) if c.get("asset_id") in valid_ids]
-        if raw_plan.get("music_asset_id") not in valid_ids:
-            raw_plan["music_asset_id"] = ""
+        for key in ("music_asset_id", "font_asset_id", "lut_asset_id", "overlay_asset_id"):
+            if raw_plan.get(key) not in valid_ids:
+                raw_plan[key] = ""
+
+        # Keep only real validated media sources inside scenes[] (never hallucinated paths!)
+        allowed_set = set(allowed_sources)
+        clean_scenes: List[Dict[str, Any]] = []
+        for sc in (raw_plan.get("scenes") or []):
+            kind = str(sc.get("kind") or "text_card").lower()
+            src = str(sc.get("source") or "").strip()
+            if kind in ("video", "image") and src not in allowed_set:
+                kind = "text_card"
+                src = ""
+            clean_scenes.append({
+                "kind": kind if kind in ("video", "image", "text_card") else "text_card",
+                "source": src,
+                "start_sec": max(0.0, float(sc.get("start_sec", 0.0) or 0.0)),
+                "end_sec": max(0.5, float(sc.get("end_sec", dur) or dur)),
+                "motion": sc.get("motion") if sc.get("motion") in ("ken_burns_in", "ken_burns_out", "pan_left", "pan_right", "static") else "ken_burns_in",
+                "label": str(sc.get("label") or ""),
+                "caption": str(sc.get("caption") or ""),
+            })
+
+        # Fallback: auto-build balanced scenes from whatever images/videos were provided!
+        if not clean_scenes and (images or videos):
+            all_items = [("video", str(v)) for v in videos] + [("image", str(im)) for im in images]
+            motions = ["ken_burns_in", "ken_burns_out", "pan_left", "pan_right"]
+            seg = round(float(raw_plan["duration_sec"]) / len(all_items), 2)
+            for idx, (k, s) in enumerate(all_items):
+                clean_scenes.append({
+                    "kind": k,
+                    "source": s,
+                    "start_sec": round(idx * seg, 2),
+                    "end_sec": round((idx + 1) * seg, 2),
+                    "motion": motions[idx % len(motions)],
+                    "label": Path(s).stem,
+                    "caption": "",
+                })
+        raw_plan["scenes"] = clean_scenes
 
         plan = EditPlan.model_validate(raw_plan)
         self.plans_dir.mkdir(parents=True, exist_ok=True)
         plan_file = self.plans_dir / f"{plan.plan_id}.json"
         plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
 
-        # Immediately sync to Remotion active_plan.json if scaffold exists so live preview hot-reloads!
         if self.remotion_active_plan.parent.is_dir():
             self.remotion_active_plan.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
 
         return (
-            f"[SUCCESS] Created Edit Plan '{plan.plan_id}' ({plan.template_id}, {plan.duration_sec}s)\n"
+            f"[SUCCESS] Created Edit Plan '{plan.plan_id}' ({plan.template_id}, {plan.duration_sec}s, mode={resource_mode})\n"
             f"- Title: {plan.title}\n"
             f"- Headline: {plan.headline}\n"
-            f"- Clips: {len(plan.clips)} | Captions: {len(plan.captions)} | SFX cues: {len(plan.sfx_cues)}\n"
+            f"- Scenes: {len(plan.scenes)} | Clips: {len(plan.clips)} | Captions: {len(plan.captions)} | SFX: {len(plan.sfx_cues)}\n"
+            f"- Picked assets: music={plan.music_asset_id or 'none'}, font={plan.font_asset_id or 'default'}, lut={plan.lut_asset_id or 'none'}, overlay={plan.overlay_asset_id or 'none'}\n"
             f"- Rationale: {plan.rationale}\n"
             f"- Saved: {plan_file}\n"
             f"- Next: video_studio(action='build_kdenlive', plan_id='{plan.plan_id}') or open_remotion_studio."
