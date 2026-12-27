@@ -103,11 +103,16 @@ export function useVoiceInterface({ onTranscript, voiceEnabled = true }) {
   const lastSpokenTextRef = useRef("");
   const speechSyncRef = useRef({ timeline: null, startedAt: 0, ctx: null, active: false });
   const mutedRef = useRef(muted);
+  const voiceEnabledRef = useRef(voiceEnabled);
   const onTranscriptRef = useRef(onTranscript);
 
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
+
+  useEffect(() => {
+    voiceEnabledRef.current = voiceEnabled;
+  }, [voiceEnabled]);
 
   useEffect(() => {
     onTranscriptRef.current = onTranscript;
@@ -239,7 +244,7 @@ export function useVoiceInterface({ onTranscript, voiceEnabled = true }) {
 
   const speakText = useCallback(
     async (text) => {
-      if (!voiceEnabled || !text?.trim()) return;
+      if (!voiceEnabledRef.current || mutedRef.current || !text?.trim()) return;
       if (!window.jarvisDesktop?.speakVoice) {
         setVoiceError("Desktop TTS bridge unavailable");
         return;
@@ -264,7 +269,7 @@ export function useVoiceInterface({ onTranscript, voiceEnabled = true }) {
         setVoiceState(mutedRef.current ? "MUTED" : "IDLE");
       }
     },
-    [ensureAudioContext, playAudioBuffer, voiceEnabled]
+    [ensureAudioContext, playAudioBuffer]
   );
 
   const replayLastSpeech = useCallback(async () => {

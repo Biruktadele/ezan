@@ -430,6 +430,15 @@ export default function App() {
     onTranscript: (text) => submitTurnRef.current?.(text),
   });
 
+  const voiceOnRef = useRef(voiceOn);
+  const speakTextRef = useRef(speakText);
+  useEffect(() => {
+    voiceOnRef.current = voiceOn;
+  }, [voiceOn]);
+  useEffect(() => {
+    speakTextRef.current = speakText;
+  }, [speakText]);
+
   // Keep central 3D robot & pipeline synchronized with real voice & error state
   const effectiveCoreState =
     voiceState === "ERROR"
@@ -518,8 +527,8 @@ export default function App() {
           if (emotionResetTimerRef.current) clearTimeout(emotionResetTimerRef.current);
           emotionResetTimerRef.current = setTimeout(() => setEmotion("normal"), 5000);
         }
-        if (voiceOn && cleanReply.trim()) {
-          speakText(cleanReply);
+        if (voiceOnRef.current && cleanReply.trim()) {
+          speakTextRef.current?.(cleanReply);
         }
       } else if (evt.type === "cancelled") {
         reqToMsgRef.current.delete(evt.requestId);

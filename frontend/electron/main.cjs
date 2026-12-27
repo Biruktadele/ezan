@@ -30,6 +30,7 @@ protocol.registerSchemesAsPrivileged([
 // GPU & Wayland tuning for Arch Linux + Hyprland (Intel Iris Xe / NVIDIA RTX 4070)
 app.commandLine.appendSwitch("ignore-gpu-blocklist");
 app.commandLine.appendSwitch("enable-webgl");
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 if (process.env.WAYLAND_DISPLAY && !process.env.ELECTRON_FORCE_X11) {
   app.commandLine.appendSwitch("ozone-platform-hint", "auto");
   app.commandLine.appendSwitch("disable-features", "Vulkan");
