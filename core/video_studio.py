@@ -127,9 +127,14 @@ class SfxCue(BaseModel):
 class StoryboardScene(BaseModel):
     kind: Literal["video", "image", "text_card"] = "text_card"
     source: str = ""
+    extra_sources: List[str] = Field(default_factory=list)
     start_sec: float = Field(ge=0.0)
     end_sec: float = Field(gt=0.0)
     motion: Literal["ken_burns_in", "ken_burns_out", "pan_left", "pan_right", "static"] = "ken_burns_in"
+    layout: Literal["full", "split_3_horizontal", "black_title", "phone_card"] = "full"
+    transition: Literal["dissolve", "hard_cut", "flash_white", "flash_cream", "slide_left", "zoom_blur"] = "dissolve"
+    text_style: Literal["auto", "none", "boxed_editorial", "minimal_clean", "glitch_punch", "centered_bold"] = "auto"
+    accent_last_word: bool = True
     label: str = ""
     caption: str = ""
 
@@ -269,6 +274,11 @@ class EditPlan(BaseModel):
     community_template_refs: List[str] = Field(default_factory=list)
     mlt_filters: List[str] = Field(default_factory=list)
     mlt_transitions: List[str] = Field(default_factory=list)
+    text_style: Literal["minimal_clean", "boxed_editorial", "glitch_punch", "centered_bold"] = "minimal_clean"
+    brand_name: str = ""
+    brand_handle: str = ""
+    date_label: str = ""
+    has_voiceover: bool = False
     effect_notes: str = ""
     parent_plan_id: str = ""
     revision_notes: str = ""
@@ -898,19 +908,51 @@ class VideoStudio:
 
         # Keep only real validated media sources inside scenes[] (never hallucinated paths!)
         allowed_set = {str(p) for p in videos} | {str(p) for p in images}
+        valid_layouts = {"full", "split_3_horizontal", "black_title", "phone_card"}
+        valid_transitions = {"dissolve", "hard_cut", "flash_white", "flash_cream", "slide_left", "zoom_blur"}
+        valid_scene_text_styles = {"auto", "none", "boxed_editorial", "minimal_clean", "glitch_punch", "centered_bold"}
+        valid_plan_text_styles = {"minimal_clean", "boxed_editorial", "glitch_punch", "centered_bold"}
+
+        if raw_plan.get("text_style") not in valid_plan_text_styles:
+            raw_plan["text_style"] = "boxed_editorial" if raw_plan.get("template_id") == "trailer_hype" else "minimal_clean"
+        raw_plan["brand_name"] = str(raw_plan.get("brand_name") or "").strip()[:60]
+        raw_plan["brand_handle"] = str(raw_plan.get("brand_handle") or "").strip()[:60]
+        raw_plan["date_label"] = str(raw_plan.get("date_label") or "").strip()[:40]
+        raw_plan["has_voiceover"] = bool(raw_plan.get("has_voiceover", bool(videos)))
+
         clean_scenes: List[Dict[str, Any]] = []
         for sc in (raw_plan.get("scenes") or []):
             kind = str(sc.get("kind") or "text_card").lower()
             src = str(sc.get("source") or "").strip()
+            layout = str(sc.get("layout") or "full").lower()
+            if layout not in valid_layouts:
+                layout = "full"
             if kind in ("video", "image") and src not in allowed_set:
                 kind = "text_card"
                 src = ""
+            # Never silently throw away a valid media source if Gemini labelled an end-card 'text_card'!
+            if kind == "text_card" and src in allowed_set and layout != "black_title":
+                kind = "video" if Path(src).suffix.lower() in {".mp4", ".mov", ".mkv", ".webm", ".avi"} else "image"
+            if layout == "black_title":
+                kind = "text_card"
+                src = ""
+            raw_extras = sc.get("extra_sources") or []
+            extras = [str(e).strip() for e in raw_extras if str(e).strip() in allowed_set][:3]
+            if layout == "split_3_horizontal" and len(extras) < 3 and len(images) >= 3:
+                extras = [str(p) for p in images[:3]]
+            tr = str(sc.get("transition") or "dissolve").lower()
+            ts = str(sc.get("text_style") or "auto").lower()
             clean_scenes.append({
                 "kind": kind if kind in ("video", "image", "text_card") else "text_card",
                 "source": src,
+                "extra_sources": extras,
                 "start_sec": max(0.0, float(sc.get("start_sec", 0.0) or 0.0)),
                 "end_sec": max(0.5, float(sc.get("end_sec", dur) or dur)),
                 "motion": sc.get("motion") if sc.get("motion") in ("ken_burns_in", "ken_burns_out", "pan_left", "pan_right", "static") else "ken_burns_in",
+                "layout": layout,
+                "transition": tr if tr in valid_transitions else "dissolve",
+                "text_style": ts if ts in valid_scene_text_styles else "auto",
+                "accent_last_word": bool(sc.get("accent_last_word", True)),
                 "label": str(sc.get("label") or ""),
                 "caption": str(sc.get("caption") or ""),
             })
@@ -1041,14 +1083,27 @@ class VideoStudio:
             "7. OVERLAY/LUT RESTRAINT: Pick at most one subtle LUT and one overlay ONLY if it enhances the mood; otherwise leave \"\".\n\n"
             "Return ONLY a JSON object matching this schema:\n"
             '{"title": str, "template_id": "viral_reel"|"tech_explainer"|"promo_card"|"trailer_hype", '
+            '"text_style": "minimal_clean"|"boxed_editorial"|"glitch_punch"|"centered_bold", '
+            '"brand_name": str, "brand_handle": str, "date_label": str, "has_voiceover": bool, '
             '"headline": str, "subheadline": str, "cta_text": str, "accent_color": "#hex", '
             '"duration_sec": float, "clips": [{"start_sec": float, "end_sec": float, "label": str, "zoom": 1.0-1.15}], '
-            '"scenes": [{"kind": "video"|"image"|"text_card", "source": str, "start_sec": float, "end_sec": float, '
-            '"motion": "ken_burns_in"|"ken_burns_out"|"pan_left"|"pan_right"|"static", "label": str, "caption": str}], '
+            '"scenes": [{"kind": "video"|"image"|"text_card", "source": str, "extra_sources": [str], '
+            '"start_sec": float, "end_sec": float, '
+            '"motion": "ken_burns_in"|"ken_burns_out"|"pan_left"|"pan_right"|"static", '
+            '"layout": "full"|"split_3_horizontal"|"black_title"|"phone_card", '
+            '"transition": "dissolve"|"hard_cut"|"flash_white"|"flash_cream"|"slide_left"|"zoom_blur", '
+            '"text_style": "auto"|"none"|"boxed_editorial"|"minimal_clean"|"glitch_punch"|"centered_bold", '
+            '"accent_last_word": bool, "label": str, "caption": str}], '
             '"captions": [{"start_sec": float, "end_sec": float, "text": str}], '
             '"sfx_cues": [{"at_sec": float, "asset_id": str, "note": str}], '
             '"music_asset_id": str, "font_asset_id": str, "lut_asset_id": str, "overlay_asset_id": str, '
             '"community_template_refs": [str], "mlt_filters": [str], "mlt_transitions": [str], "effect_notes": str, "rationale": str}\n\n'
+            "RENDERABLE DIRECTIVES GUIDE:\n"
+            "- For hype/launch/countdown teasers -> choose template_id='trailer_hype', text_style='boxed_editorial', accent_color='#A61B1B' (crimson), font_asset_id='font_anton_regular', use black_title hooks, split_3_horizontal (pass 3 images in extra_sources!), flash_cream/flash_white transitions, phone_card end-card, and set has_voiceover=false so music plays full-energy.\n"
+            "- For clean modern reels/explainers -> choose 'viral_reel' or 'tech_explainer', text_style='minimal_clean', font_asset_id='' (clean sans).\n"
+            "- Put '||' inside a scene caption to force clean multi-line breaks (e.g. 'THE COUNTDOWN||HAS STARTED').\n"
+            "- Always fill brand_name, brand_handle, date_label if mentioned in the user goal.\n"
+            "- Keep captions concise and non-repetitive (never put the same line in both headline & every scene).\n\n"
             f"Resource mode: {resource_mode}\n"
             f"User goal: {goal or 'Create a clean, cinema-grade edit choosing the best template and effects automatically with minimal tasteful typography'}\n"
             f"{tpl_instruction}\n"
@@ -1191,13 +1246,22 @@ class VideoStudio:
             shutil.copy2(p, dst)
             return f"active_media/{dest_name}"
 
-        # Stage scene images/videos
+        # Stage scene images/videos (including extra_sources for split-screen & any media attached to text_card)
         for idx, sc in enumerate(payload.get("scenes") or []):
             src_str = sc.get("source", "")
-            if sc.get("kind") in ("image", "video") and src_str:
+            if src_str and Path(src_str).is_file() and sc.get("layout") != "black_title":
                 ext = Path(src_str).suffix.lower()
-                rel = _stage(src_str, f"scene_{idx}{ext}")
-                sc["publicUrl"] = rel
+                sc["publicUrl"] = _stage(src_str, f"scene_{idx}{ext}")
+                if sc.get("kind") == "text_card":
+                    sc["kind"] = "video" if ext in {".mp4", ".mov", ".mkv", ".webm", ".avi"} else "image"
+            extra_urls: List[str] = []
+            for eidx, ex in enumerate(sc.get("extra_sources") or []):
+                if ex and Path(ex).is_file():
+                    ext = Path(ex).suffix.lower()
+                    rel = _stage(ex, f"scene_{idx}_extra_{eidx}{ext}")
+                    if rel:
+                        extra_urls.append(rel)
+            sc["extraPublicUrls"] = extra_urls
 
         # Stage overlay, font, music, and SFX cues
         media_meta: Dict[str, Any] = {"overlayUrl": "", "fontUrl": "", "musicUrl": "", "sfx": []}

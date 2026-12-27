@@ -1,26 +1,35 @@
 import React from "react";
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { SceneStage, usePlanFont } from "../components/SceneStage";
+import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
+import { DynamicTextOverlay, SceneStage, getActiveScene, usePlanFont } from "../components/SceneStage";
 
 export const ViralReel: React.FC<{ plan: any }> = ({ plan }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const sec = frame / fps;
-  const accent = plan.accent_color || "#00E5FF";
-  const fontFamily = usePlanFont(plan.media?.fontUrl);
+  const totalSec = plan?.duration_sec || 15;
+  const accent = plan?.accent_color || "#00E5FF";
+  const fontFamily = usePlanFont(plan?.media?.fontUrl);
 
-  const hasMedia = (plan.scenes || []).some((s: any) => s.publicUrl);
-  const activeCaption = (plan.captions || []).find(
+  const { scene } = getActiveScene(plan, sec);
+  const sceneStartF = Math.round(((scene?.start_sec) || 0) * fps);
+  const activeCaptionObj = (plan?.captions || []).find(
     (c: any) => sec >= c.start_sec && sec < c.end_sec
   );
-  const headline = (plan.headline || "").trim();
-  const cta = (plan.cta_text || "").trim();
-  const enter = spring({ frame, fps, config: { mass: 0.6, stiffness: 170, damping: 16, overshootClamping: true } });
+  const displayText = (scene?.caption || activeCaptionObj?.text || "").trim();
+  const effectiveTextStyle =
+    scene?.text_style && scene.text_style !== "auto"
+      ? scene.text_style
+      : plan?.text_style || "minimal_clean";
+
+  // Show CTA & footer ONLY in the final 3.2 seconds — never burned onto every frame!
+  const isOutro = sec >= Math.max(0, totalSec - 3.2);
+  const isCenterStyle = effectiveTextStyle !== "minimal_clean";
+  const cta = (plan?.cta_text || "").trim();
 
   return (
     <AbsoluteFill
       style={{
-        background: `radial-gradient(circle at 50% 28%, ${accent}26 0%, #050f1e 55%, #02060d 100%)`,
+        background: "#02060d",
         color: "#F0FAFF",
         fontFamily,
       }}
@@ -29,54 +38,73 @@ export const ViralReel: React.FC<{ plan: any }> = ({ plan }) => {
 
       <AbsoluteFill
         style={{
-          padding: "110px 64px 200px 64px",
-          justifyContent: "space-between",
+          padding: "110px 44px 180px 44px",
+          justifyContent: isCenterStyle ? "center" : "flex-end",
+          alignItems: "center",
+          gap: 24,
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", opacity: enter }}>
-          {plan.title?.trim() ? (
-            <div style={{ padding: "10px 24px", borderRadius: 999, background: "rgba(2,8,18,0.58)", border: `1.5px solid ${accent}77`, fontSize: 24, letterSpacing: 2.5, color: accent, fontWeight: 600 }}>
-              {plan.title}
-            </div>
-          ) : (
-            <div />
-          )}
-        </div>
+        <DynamicTextOverlay
+          text={displayText}
+          styleMode={effectiveTextStyle}
+          accentColor={accent}
+          fontFamily={fontFamily}
+          sceneStartFrame={sceneStartF}
+          accentLastWord={scene?.accent_last_word !== false}
+          topHeader={isOutro && plan?.date_label ? plan.date_label : undefined}
+          placement={isCenterStyle ? "center" : "lower"}
+        />
 
-        {headline && !hasMedia && (
-          <div style={{ textAlign: "center" }}>
-            <h1 style={{ fontSize: 82, fontWeight: 900, lineHeight: 1.05, margin: 0, textShadow: "0 6px 28px rgba(0,0,0,0.8)" }}>
-              {headline}
-            </h1>
+        {isOutro && cta && effectiveTextStyle === "minimal_clean" && (
+          <div
+            style={{
+              background: accent,
+              color: "#FFFFFF",
+              padding: "14px 42px",
+              borderRadius: 999,
+              fontSize: 30,
+              fontWeight: 800,
+              letterSpacing: "0.04em",
+              boxShadow: `0 10px 30px ${accent}55`,
+            }}
+          >
+            {cta}
           </div>
         )}
+      </AbsoluteFill>
 
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 22 }}>
-          {activeCaption && activeCaption.text?.trim() && (
+      {isOutro && (plan?.brand_name || plan?.brand_handle) && (
+        <div
+          style={{
+            position: "absolute",
+            bottom: 108,
+            left: 0,
+            right: 0,
+            textAlign: "center",
+            fontFamily: "Inter, system-ui, sans-serif",
+            color: "#FFFFFF",
+          }}
+        >
+          {plan.brand_name && (
             <div
               style={{
-                background: "rgba(2, 8, 18, 0.78)",
-                backdropFilter: "blur(10px)",
-                border: `1.5px solid ${accent}55`,
-                borderRadius: 20,
-                padding: "20px 34px",
-                fontSize: 44,
-                fontWeight: 800,
-                textAlign: "center",
-                maxWidth: "94%",
-                transform: `translateY(${interpolate(enter, [0, 1], [16, 0])}px)`,
+                display: "inline-block",
+                fontSize: 38,
+                fontWeight: 600,
+                borderBottom: "3px solid rgba(255,255,255,0.85)",
+                paddingBottom: 4,
               }}
             >
-              {activeCaption.text}
+              {plan.brand_name}
             </div>
           )}
-          {cta && (
-            <div style={{ background: accent, color: "#020810", padding: "14px 40px", borderRadius: 999, fontSize: 30, fontWeight: 800 }}>
-              {cta}
+          {plan.brand_handle && (
+            <div style={{ fontSize: 26, color: "rgba(255,255,255,0.82)", marginTop: 8 }}>
+              {plan.brand_handle}
             </div>
           )}
         </div>
-      </AbsoluteFill>
+      )}
     </AbsoluteFill>
   );
 };
