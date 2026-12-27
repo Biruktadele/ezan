@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Globe, Eye } from "lucide-react";
+import { Camera, Globe, Eye } from "lucide-react";
 
 // Compact normalized continent polygons [x, y] (0..1) used to paint a crisp dotted world map
 const CONTINENT_POLYS = [
@@ -72,18 +72,41 @@ function quadPoint(p0, p1, p2, u) {
 }
 
 export default function WorldAccessCard() {
-  const [mode, setMode] = useState("GLOBAL"); // GLOBAL | VISION
+  const [mode, setMode] = useState("GLOBAL"); // GLOBAL | VISION | SNAP
   const [camFrame, setCamFrame] = useState(null);
   const [camDetections, setCamDetections] = useState([]);
   const [camError, setCamError] = useState(null);
+  const [snapBusy, setSnapBusy] = useState(false);
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
 
+  const captureSnapshot = async () => {
+    setMode("SNAP");
+    setSnapBusy(true);
+    setCamError(null);
+    try {
+      const res = await fetch("http://127.0.0.1:8000/api/vision/snapshot");
+      const data = await res.json();
+      if (data.ok && data.imageBase64) {
+        setCamFrame(`data:image/jpeg;base64,${data.imageBase64}`);
+        setCamDetections(Array.isArray(data.detections) ? data.detections : []);
+      } else {
+        setCamError(data.error || "Snapshot failed");
+      }
+    } catch {
+      setCamError("Snapshot unavailable (backend offline)");
+    } finally {
+      setSnapBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (mode !== "VISION") {
-      setCamFrame(null);
-      setCamDetections([]);
-      setCamError(null);
+      if (mode === "GLOBAL") {
+        setCamFrame(null);
+        setCamDetections([]);
+        setCamError(null);
+      }
       return undefined;
     }
 
@@ -293,6 +316,18 @@ export default function WorldAccessCard() {
             <Eye className="inline w-2.5 h-2.5 mr-1" />
             CAM
           </button>
+          <button
+            onClick={captureSnapshot}
+            title="Capture one-shot YOLOv8 snapshot"
+            className={`px-2 py-0.5 text-[9px] font-mono-hud rounded-full transition cursor-pointer ${
+              mode === "SNAP"
+                ? "bg-cyan-500/25 text-cyan-100 shadow-[0_0_10px_rgba(0,229,255,0.3)]"
+                : "text-[#8BA3B4] hover:text-cyan-200"
+            }`}
+          >
+            <Camera className="inline w-2.5 h-2.5 mr-1" />
+            {snapBusy ? "..." : "SNAP"}
+          </button>
         </div>
       </div>
 
@@ -324,7 +359,7 @@ export default function WorldAccessCard() {
             <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[9.5px] font-mono-hud">
               <span className="inline-flex items-center gap-1.5 text-emerald-300 truncate bg-[#020710]/60 backdrop-blur-sm px-2 py-0.5 rounded-full">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                YOLO LIVE {camDetections.length > 0 ? `· ${camDetections.map((d) => d.label).slice(0, 3).join(", ")}` : ""}
+                {mode === "SNAP" ? "SNAPSHOT" : "YOLO LIVE"} {camDetections.length > 0 ? `· ${camDetections.map((d) => d.label).slice(0, 3).join(", ")}` : ""}
               </span>
             </div>
           </>

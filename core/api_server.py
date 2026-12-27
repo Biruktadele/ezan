@@ -238,10 +238,12 @@ async def chat_stream(body: ChatRequest, request: Request):
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
+    cancel_event = threading.Event()
 
     def run_inference():
         def emit(payload: Dict[str, Any]):
-            loop.call_soon_threadsafe(queue.put_nowait, payload)
+            if not cancel_event.is_set():
+                loop.call_soon_threadsafe(queue.put_nowait, payload)
 
         emit({"type": "status", "status": "PROCESSING_REQUEST", "model": _brain.model})
 
@@ -255,6 +257,8 @@ async def chat_stream(body: ChatRequest, request: Request):
             return
 
         try:
+            if cancel_event.is_set():
+                return
             # Skip RAG & episodic memory injection on pure greetings/acks so unrelated
             # past sessions (e.g. "open obsidian") never confuse the model on "hello".
             from core.brain import is_simple_greeting_or_ack
@@ -270,6 +274,9 @@ async def chat_stream(body: ChatRequest, request: Request):
                     episodes = _session_memory.recall_episodes(user_prompt)
                 except Exception:
                     pass
+
+            if cancel_event.is_set():
+                return
 
             augmented = _brain.build_prompt_with_context(
                 user_query=user_prompt,
@@ -291,17 +298,30 @@ async def chat_stream(body: ChatRequest, request: Request):
                 "provider": decision.provider,
                 "routeReason": decision.reason,
             })
-            for token in _brain.stream_response(
+            stream_gen = _brain.stream_response(
                 augmented,
                 on_tool_call=on_tool,
                 user_display_text=user_prompt,
-            ):
-                emit({
-                    "type": "chunk",
-                    "content": token,
-                    "model": _brain.last_model,
-                    "provider": _brain.last_provider,
-                })
+            )
+            try:
+                for token in stream_gen:
+                    if cancel_event.is_set():
+                        break
+                    emit({
+                        "type": "chunk",
+                        "content": token,
+                        "model": _brain.last_model,
+                        "provider": _brain.last_provider,
+                    })
+            finally:
+                if cancel_event.is_set():
+                    try:
+                        stream_gen.close()
+                    except Exception:
+                        pass
+
+            if cancel_event.is_set():
+                return
 
             emit({
                 "type": "done",
@@ -324,13 +344,20 @@ async def chat_stream(body: ChatRequest, request: Request):
     threading.Thread(target=run_inference, daemon=True).start()
 
     async def event_generator():
-        while True:
-            if await request.is_disconnected():
-                break
-            item = await queue.get()
-            if item is None:
-                break
-            yield (json.dumps(item) + "\n").encode("utf-8")
+        try:
+            while True:
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=0.4)
+                except asyncio.TimeoutError:
+                    continue
+                if item is None:
+                    break
+                yield (json.dumps(item) + "\n").encode("utf-8")
+        finally:
+            cancel_event.set()
 
     return StreamingResponse(event_generator(), media_type="application/x-ndjson")
 
