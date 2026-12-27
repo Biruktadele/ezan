@@ -124,6 +124,118 @@ class StoryboardScene(BaseModel):
     caption: str = ""
 
 
+COMMUNITY_TEMPLATES_DIR = STUDIO_DATA_DIR / "community_templates"
+_SKIP_TEMPLATE_STEMS = {"root", "index", "render", "fx", "utils", "types", "constants", "theme", "config", "helper", "helpers"}
+_MLT_CACHE: Dict[str, List[str]] = {}
+_CURATED_MLT_FILTERS = (
+    "vignette", "lift_gamma_gain", "brightness", "gamma", "saturation", "invert",
+    "box_blur", "charcoal", "mirror", "crop", "greyscale", "chroma", "chroma_hold",
+    "gradientmap", "hslprimaries", "hslrange", "obscure", "pillar_echo", "dynamictext",
+    "dynamic_loudness", "volume", "avfilter.unsharp", "avfilter.eq",
+    "avfilter.vignette", "avfilter.gblur", "avfilter.colortemperature", "avfilter.chromashift",
+    "avfilter.curves", "avfilter.colorbalance", "avfilter.noise", "avfilter.lut3d",
+    "frei0r.vignette", "frei0r.glow", "frei0r.coloradj_RGB", "frei0r.rgbparade",
+    "frei0r.pixeliz0r", "frei0r.cartoon", "frei0r.glitch0r", "frei0r.rgbnoise",
+    "frei0r.lenscorrection", "frei0r.sharpness", "frei0r.softglow", "frei0r.saturat0r",
+)
+
+
+def _categorize_template(stem: str) -> str:
+    s = stem.lower()
+    if any(k in s for k in ("transition", "wipe", "dissolve", "fade", "push", "zoom-through", "flip", "burn", "ink-spread", "mosaic")):
+        return "transition"
+    if any(k in s for k in ("logo", "brand", "reveal")):
+        return "logo"
+    if any(k in s for k in ("chart", "graph", "gauge", "candlestick", "counter", "countdown", "stat", "bar", "area", "line", "racing")):
+        return "chart"
+    if any(k in s for k in ("lower-third", "end-card", "title", "card", "badge", "quote", "caption")):
+        return "lower_third"
+    if any(k in s for k in ("gallery", "carousel", "grid", "masonry", "picture-in-picture", "parallax", "pan", "split")):
+        return "gallery"
+    if any(k in s for k in ("glitch", "neon", "shake", "particle", "starfield", "wave", "smoke", "spark", "blur", "gradient", "loop")):
+        return "overlay_fx"
+    if any(k in s for k in ("text", "word", "headline", "typewriter", "scramble", "bubble", "kinetic", "bounce", "highlight", "brush", "eye")):
+        return "text"
+    return "layout"
+
+
+def discover_community_templates(community_dir: Path = COMMUNITY_TEMPLATES_DIR) -> List[Dict[str, str]]:
+    """Scan all cloned community Remotion .tsx templates & effects (no hardcoded cap)."""
+    if not community_dir.is_dir():
+        return []
+    found: List[Dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for path in sorted(community_dir.rglob("*.tsx")):
+        stem = path.stem.strip()
+        if stem.lower() in _SKIP_TEMPLATE_STEMS or stem.lower().endswith(".test"):
+            continue
+        parts = path.relative_to(community_dir).parts
+        source = parts[0] if parts else "community"
+        slug = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", stem).lower()
+        slug = re.sub(r"[^a-z0-9-]+", "-", slug).strip("-")
+        if not slug:
+            continue
+        tid = slug if slug not in seen_ids else f"{slug}-{_safe_id(source, 'c')}"
+        if tid in seen_ids:
+            continue
+        seen_ids.add(tid)
+        found.append({
+            "id": tid,
+            "name": stem,
+            "source": source,
+            "category": _categorize_template(slug),
+            "path": str(path),
+        })
+    return found
+
+
+def _query_melt_list(kind: str) -> List[str]:
+    if kind in _MLT_CACHE:
+        return _MLT_CACHE[kind]
+    if not shutil.which("melt"):
+        _MLT_CACHE[kind] = []
+        return []
+    try:
+        proc = subprocess.run(
+            ["melt", "-query", kind],
+            capture_output=True, text=True, timeout=8, shell=False,
+        )
+        items: List[str] = []
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                m = re.match(r"^\s*-\s+([A-Za-z0-9_.:-]+)\s*$", line)
+                if m:
+                    items.append(m.group(1))
+        # Deduplicate while preserving order
+        deduped = list(dict.fromkeys(items))
+        _MLT_CACHE[kind] = deduped
+        return deduped
+    except Exception:
+        _MLT_CACHE[kind] = []
+        return []
+
+
+def discover_mlt_effects() -> Dict[str, List[str]]:
+    """Return all installed Kdenlive/MLT filters and transitions."""
+    return {
+        "filters": _query_melt_list("filters"),
+        "transitions": _query_melt_list("transitions"),
+    }
+
+
+def _compact_community_catalog(templates: List[Dict[str, str]]) -> Dict[str, List[str]]:
+    grouped: Dict[str, List[str]] = {}
+    for t in templates:
+        grouped.setdefault(t["category"], []).append(t["id"])
+    return grouped
+
+
+def _curated_installed_mlt(filters: List[str]) -> List[str]:
+    fset = set(filters)
+    picked = [f for f in dict.fromkeys(_CURATED_MLT_FILTERS) if f in fset]
+    return picked if picked else filters[:40]
+
+
 class EditPlan(BaseModel):
     plan_id: str
     title: str
@@ -133,7 +245,7 @@ class EditPlan(BaseModel):
     proxy_video: str = ""
     headline: str = ""
     subheadline: str = ""
-    cta_text: str = "Stay Connected"
+    cta_text: str = ""
     accent_color: str = "#00E5FF"
     duration_sec: float = Field(default=15.0, gt=0.0, le=3600.0)
     clips: List[EditClip] = Field(default_factory=list)
@@ -144,6 +256,13 @@ class EditPlan(BaseModel):
     font_asset_id: str = ""
     lut_asset_id: str = ""
     overlay_asset_id: str = ""
+    community_template_refs: List[str] = Field(default_factory=list)
+    mlt_filters: List[str] = Field(default_factory=list)
+    mlt_transitions: List[str] = Field(default_factory=list)
+    effect_notes: str = ""
+    parent_plan_id: str = ""
+    revision_notes: str = ""
+    rendered_video: str = ""
     rationale: str = ""
 
 
@@ -316,6 +435,10 @@ def build_kdenlive_xml(plan: EditPlan, out_path: Path, asset_map: Optional[Dict[
     main_bin = ET.SubElement(mlt, "playlist", {"id": "main_bin"})
     ET.SubElement(main_bin, "property", {"name": "kdenlive:docproperties.ezan_plan_id"}).text = plan.plan_id
     ET.SubElement(main_bin, "property", {"name": "kdenlive:docproperties.ezan_template"}).text = plan.template_id
+    if plan.community_template_refs:
+        ET.SubElement(main_bin, "property", {"name": "kdenlive:docproperties.ezan_community_fx"}).text = ", ".join(plan.community_template_refs)
+    if plan.mlt_transitions:
+        ET.SubElement(main_bin, "property", {"name": "kdenlive:docproperties.ezan_transitions"}).text = ", ".join(plan.mlt_transitions)
     ET.SubElement(main_bin, "property", {"name": "xml_retain"}).text = "1"
     for ref in bin_refs:
         ET.SubElement(main_bin, "entry", {"producer": ref})
@@ -326,6 +449,14 @@ def build_kdenlive_xml(plan: EditPlan, out_path: Path, asset_map: Optional[Dict[
         entry = ET.SubElement(playlist_v, "entry", {"producer": pid, "in": str(in_f), "out": str(out_f)})
         if comment:
             ET.SubElement(entry, "property", {"name": "kdenlive:comment"}).text = comment
+    # Apply only real, installed MLT filters requested by the AI planner
+    if plan.mlt_filters:
+        installed_filters = set(discover_mlt_effects()["filters"])
+        for f_idx, f_name in enumerate(plan.mlt_filters[:5]):
+            if installed_filters and f_name not in installed_filters:
+                continue
+            flt = ET.SubElement(playlist_v, "filter", {"id": f"ezan_filter_{f_idx}"})
+            ET.SubElement(flt, "property", {"name": "mlt_service"}).text = f_name
 
     tracks: List[str] = ["playlist_video_1"]
 
@@ -438,8 +569,10 @@ class VideoStudio:
         title: str = "",
         headline: str = "",
         subheadline: str = "",
-        cta_text: str = "Stay Connected",
+        cta_text: str = "",
         accent_color: str = "#00E5FF",
+        feedback: str = "",
+        quality: str = "preview",
     ) -> str:
         act = (action or "").strip().lower()
         try:
@@ -447,6 +580,8 @@ class VideoStudio:
                 return self._status()
             if act == "list_templates":
                 return self._list_templates()
+            if act == "list_effects":
+                return self._list_effects(mood=mood)
             if act == "list_assets":
                 return self._list_assets(asset_type=asset_type, mood=mood)
             if act == "add_asset":
@@ -460,6 +595,10 @@ class VideoStudio:
                     title=title, headline=headline, subheadline=subheadline,
                     cta_text=cta_text, accent_color=accent_color,
                 )
+            if act == "revise_plan":
+                return self._revise_plan(plan_id=plan_id, feedback=feedback or goal)
+            if act == "render_preview":
+                return self._render_preview(plan_id=plan_id, quality=quality)
             if act == "build_kdenlive":
                 return self._build_kdenlive(plan_id=plan_id)
             if act == "open_kdenlive":
@@ -472,32 +611,90 @@ class VideoStudio:
                 return self._list_plans()
             return (
                 f"[ERROR] Unknown video_studio action '{action}'. Use: status, list_templates, "
-                "list_assets, add_asset, prepare_proxy, plan_edit, list_plans, "
-                "build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio."
+                "list_effects, list_assets, add_asset, prepare_proxy, plan_edit, revise_plan, "
+                "render_preview, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio."
             )
         except Exception as exc:
             return f"[ERROR] video_studio '{act}' failed: {redact_secrets(str(exc))}"
 
+    def get_library_summary(self) -> Dict[str, Any]:
+        community = discover_community_templates(self.data_dir / "community_templates")
+        mlt = discover_mlt_effects()
+        assets = self._load_manifest()
+        return {
+            "builtInTemplates": list(TEMPLATES.values()),
+            "communityCount": len(community),
+            "communityByCategory": _compact_community_catalog(community),
+            "mltFilterCount": len(mlt["filters"]),
+            "mltTransitionCount": len(mlt["transitions"]),
+            "mltCuratedFilters": _curated_installed_mlt(mlt["filters"]),
+            "mltTransitions": mlt["transitions"],
+            "assetCount": len(assets),
+            "assetsByType": {
+                t: len([a for a in assets if str(a.get("type", "")).lower() == t])
+                for t in sorted({str(a.get("type", "")).lower() for a in assets if a.get("type")})
+            },
+        }
+
+    def get_plan_payload(self, plan_id: str = "") -> Dict[str, Any]:
+        plan = self._load_plan(plan_id)
+        data = plan.model_dump()
+        rendered = Path(plan.rendered_video) if plan.rendered_video else (self.renders_dir / f"{plan.plan_id}.mp4")
+        has_render = rendered.is_file() and rendered.stat().st_size > 1000
+        data["hasRender"] = has_render
+        data["videoUrl"] = f"/api/studio/video/{plan.plan_id}" if has_render else ""
+        data["templateMeta"] = TEMPLATES.get(plan.template_id, {})
+        return data
+
     def _status(self) -> str:
         kden = shutil.which("kdenlive")
         rem_ready = (self.remotion_dir / "node_modules").is_dir()
-        assets = self._load_manifest()
+        lib = self.get_library_summary()
         plans = list(self.plans_dir.glob("*.json")) if self.plans_dir.is_dir() else []
+        renders = list(self.renders_dir.glob("*.mp4")) if self.renders_dir.is_dir() else []
         return (
             "EZAN AI Video Studio Status\n"
             f"- FFmpeg: {'OK' if shutil.which('ffmpeg') else 'MISSING'}\n"
             f"- Kdenlive: {kden if kden else 'NOT INSTALLED (run: sudo pacman -S kdenlive)'}\n"
             f"- Remotion Studio: {'READY' if rem_ready else 'Scaffolded (run npm install in video_studio/remotion)'}\n"
-            f"- Templates: {len(TEMPLATES)} ({', '.join(TEMPLATES)})\n"
-            f"- Registered Assets: {len(assets)}\n"
-            f"- Saved Edit Plans: {len(plans)}\n"
+            f"- Built-in Templates: {len(TEMPLATES)} ({', '.join(TEMPLATES)})\n"
+            f"- Community Remotion Templates/FX: {lib['communityCount']}\n"
+            f"- Installed MLT/Kdenlive Effects: {lib['mltFilterCount']} filters, {lib['mltTransitionCount']} transitions\n"
+            f"- Registered Assets: {lib['assetCount']}\n"
+            f"- Saved Edit Plans: {len(plans)} | Rendered MP4s: {len(renders)}\n"
             f"- Gemini Key Configured: {bool((os.environ.get('GEMINI_API_KEY') or '').strip())}"
         )
 
     def _list_templates(self) -> str:
-        lines = [f"Video Studio Templates ({len(TEMPLATES)}):"]
+        community = discover_community_templates(self.data_dir / "community_templates")
+        grouped = _compact_community_catalog(community)
+        lines = [f"Built-in Video Studio Base Templates ({len(TEMPLATES)}) — or pass template_id='auto':"]
         for t in TEMPLATES.values():
             lines.append(f"- [{t['id']}] {t['name']} ({t['aspect']}, {t['width']}x{t['height']}@{t['fps']}fps) — {t['best_for']}")
+        if community:
+            lines.append(f"\nCommunity Remotion Templates & FX Library ({len(community)} total):")
+            for cat, ids in sorted(grouped.items()):
+                lines.append(f"- {cat} ({len(ids)}): {', '.join(ids)}")
+        return "\n".join(lines)
+
+    def _list_effects(self, mood: str = "") -> str:
+        community = discover_community_templates(self.data_dir / "community_templates")
+        mlt = discover_mlt_effects()
+        q = (mood or "").strip().lower()
+        if q:
+            community = [c for c in community if q in c["id"] or q in c["category"] or q in c["name"].lower()]
+            filters = [f for f in mlt["filters"] if q in f.lower()]
+            transitions = [t for t in mlt["transitions"] if q in t.lower()]
+        else:
+            filters = _curated_installed_mlt(mlt["filters"])
+            transitions = mlt["transitions"]
+        lines = [
+            f"EZAN Full Effects Catalog{f' (filter={q})' if q else ''}:",
+            f"- Community Remotion FX ({len(community)}): {', '.join(c['id'] for c in community[:80])}"
+            + (f" ... (+{len(community)-80} more)" if len(community) > 80 else ""),
+            f"- MLT/Kdenlive Filters ({len(mlt['filters'])} installed; showing {len(filters)}): {', '.join(filters[:60])}",
+            f"- MLT/Kdenlive Transitions ({len(transitions)}): {', '.join(transitions[:60])}",
+        ]
         return "\n".join(lines)
 
     def _list_assets(self, asset_type: str = "", mood: str = "") -> str:
@@ -612,6 +809,146 @@ class VideoStudio:
                 last_err = f"{model_name}: {redact_secrets(str(exc))}"
         raise RuntimeError(f"Gemini video planner failed: {last_err}")
 
+    def _full_catalog_prompt_block(self) -> Tuple[str, Dict[str, Any]]:
+        """Build a compact prompt block exposing ALL recognized templates, FX & MLT effects."""
+        community = discover_community_templates(self.data_dir / "community_templates")
+        grouped_comm = _compact_community_catalog(community)
+        mlt = discover_mlt_effects()
+        curated_mlt = _curated_installed_mlt(mlt["filters"])
+        valid_ctx = {
+            "community_ids": {c["id"] for c in community},
+            "mlt_filters": set(mlt["filters"]),
+            "mlt_transitions": set(mlt["transitions"]),
+            "community_count": len(community),
+            "mlt_filter_count": len(mlt["filters"]),
+            "mlt_transition_count": len(mlt["transitions"]),
+        }
+        block = (
+            f"Built-in base compositions (choose best one!): {json.dumps([{'id': k, 'aspect': v['aspect'], 'best_for': v['best_for']} for k, v in TEMPLATES.items()])}\n"
+            f"FULL Community Remotion Templates & FX Library ({len(community)} available — pick any matching IDs for community_template_refs): {json.dumps(grouped_comm)}\n"
+            f"Installed MLT/Kdenlive Filters ({len(mlt['filters'])} total; curated pro picks for mlt_filters): {json.dumps(curated_mlt)}\n"
+            f"Installed MLT/Kdenlive Transitions ({len(mlt['transitions'])} total — pick any for mlt_transitions): {json.dumps(mlt['transitions'][:60])}\n"
+        )
+        return block, valid_ctx
+
+    def _validate_and_save_plan(
+        self,
+        raw_plan: Dict[str, Any],
+        plan_id: str,
+        src_path: str,
+        images: List[Path],
+        videos: List[Path],
+        fallback_tpl: str,
+        dur: float,
+        assets: List[Dict[str, Any]],
+        valid_ctx: Dict[str, Any],
+        title: str = "",
+        headline: str = "",
+        subheadline: str = "",
+        parent_plan_id: str = "",
+        revision_notes: str = "",
+    ) -> Tuple[EditPlan, Path]:
+        raw_plan["plan_id"] = plan_id
+        raw_plan["source_video"] = src_path
+        raw_plan["input_images"] = [str(p) for p in images]
+        raw_plan["parent_plan_id"] = parent_plan_id
+        raw_plan["revision_notes"] = revision_notes
+        if title:
+            raw_plan["title"] = title
+        if headline:
+            raw_plan["headline"] = headline
+        if subheadline:
+            raw_plan["subheadline"] = subheadline
+        if raw_plan.get("template_id") not in TEMPLATES:
+            raw_plan["template_id"] = fallback_tpl if fallback_tpl in TEMPLATES else "viral_reel"
+        if not raw_plan.get("duration_sec") or float(raw_plan["duration_sec"]) <= 0:
+            raw_plan["duration_sec"] = dur
+
+        # Keep only registered asset IDs (prevent hallucinated IDs!)
+        valid_ids = {a["id"] for a in assets}
+        raw_plan["sfx_cues"] = [c for c in (raw_plan.get("sfx_cues") or []) if c.get("asset_id") in valid_ids]
+        for key in ("music_asset_id", "font_asset_id", "lut_asset_id", "overlay_asset_id"):
+            if raw_plan.get(key) not in valid_ids:
+                raw_plan[key] = ""
+
+        # Keep only real discovered community template IDs & MLT filters/transitions
+        raw_plan["community_template_refs"] = [
+            str(x) for x in (raw_plan.get("community_template_refs") or [])
+            if str(x) in valid_ctx["community_ids"]
+        ][:8]
+        raw_plan["mlt_filters"] = [
+            str(x) for x in (raw_plan.get("mlt_filters") or [])
+            if str(x) in valid_ctx["mlt_filters"]
+        ][:5]
+        raw_plan["mlt_transitions"] = [
+            str(x) for x in (raw_plan.get("mlt_transitions") or [])
+            if str(x) in valid_ctx["mlt_transitions"]
+        ][:5]
+        raw_plan["effect_notes"] = str(raw_plan.get("effect_notes") or "")
+
+        # Keep only real validated media sources inside scenes[] (never hallucinated paths!)
+        allowed_set = {str(p) for p in videos} | {str(p) for p in images}
+        clean_scenes: List[Dict[str, Any]] = []
+        for sc in (raw_plan.get("scenes") or []):
+            kind = str(sc.get("kind") or "text_card").lower()
+            src = str(sc.get("source") or "").strip()
+            if kind in ("video", "image") and src not in allowed_set:
+                kind = "text_card"
+                src = ""
+            clean_scenes.append({
+                "kind": kind if kind in ("video", "image", "text_card") else "text_card",
+                "source": src,
+                "start_sec": max(0.0, float(sc.get("start_sec", 0.0) or 0.0)),
+                "end_sec": max(0.5, float(sc.get("end_sec", dur) or dur)),
+                "motion": sc.get("motion") if sc.get("motion") in ("ken_burns_in", "ken_burns_out", "pan_left", "pan_right", "static") else "ken_burns_in",
+                "label": str(sc.get("label") or ""),
+                "caption": str(sc.get("caption") or ""),
+            })
+
+        # Fallback: auto-build balanced scenes from whatever images/videos were provided!
+        if not clean_scenes and (images or videos):
+            all_items = [("video", str(v)) for v in videos] + [("image", str(im)) for im in images]
+            motions = ["ken_burns_in", "ken_burns_out", "pan_left", "pan_right"]
+            seg = round(float(raw_plan["duration_sec"]) / len(all_items), 2)
+            for idx, (k, s) in enumerate(all_items):
+                clean_scenes.append({
+                    "kind": k,
+                    "source": s,
+                    "start_sec": round(idx * seg, 2),
+                    "end_sec": round((idx + 1) * seg, 2),
+                    "motion": motions[idx % len(motions)],
+                    "label": Path(s).stem,
+                    "caption": "",
+                })
+        raw_plan["scenes"] = clean_scenes
+
+        plan = EditPlan.model_validate(raw_plan)
+        self.plans_dir.mkdir(parents=True, exist_ok=True)
+        plan_file = self.plans_dir / f"{plan.plan_id}.json"
+        plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+
+        if self.remotion_active_plan.parent.is_dir():
+            self._write_remotion_bundle(plan)
+        return plan, plan_file
+
+    def _format_plan_summary(self, plan: EditPlan, plan_file: Path, header: str) -> str:
+        fx_line = ", ".join(plan.community_template_refs) if plan.community_template_refs else "none"
+        mlt_line = ", ".join(plan.mlt_filters) if plan.mlt_filters else "none"
+        tr_line = ", ".join(plan.mlt_transitions) if plan.mlt_transitions else "none"
+        return (
+            f"{header}\n"
+            f"- Title: {plan.title}\n"
+            f"- Base Template: {plan.template_id} ({TEMPLATES[plan.template_id]['aspect']})\n"
+            f"- Headline: {plan.headline or '(minimal / visual-first)'}\n"
+            f"- Scenes: {len(plan.scenes)} | Clips: {len(plan.clips)} | Captions: {len(plan.captions)} | SFX: {len(plan.sfx_cues)}\n"
+            f"- Assets: music={plan.music_asset_id or 'none'}, font={plan.font_asset_id or 'default'}, lut={plan.lut_asset_id or 'none'}, overlay={plan.overlay_asset_id or 'none'}\n"
+            f"- Community FX: {fx_line}\n"
+            f"- MLT Filters: {mlt_line} | Transitions: {tr_line}\n"
+            f"- Rationale: {plan.rationale}\n"
+            f"- Saved: {plan_file}\n"
+            f"- Next: render_preview, open_remotion_studio, open_kdenlive, or revise_plan with your feedback."
+        )
+
     def _plan_edit(
         self,
         input_path: str,
@@ -654,9 +991,12 @@ class VideoStudio:
             if tr_file.is_file():
                 transcript_text = tr_file.read_text(encoding="utf-8")[:6000]
 
-        chosen_tpl = template_id.strip().lower() if template_id.strip().lower() in TEMPLATES else "viral_reel"
+        raw_tpl = (template_id or "").strip().lower()
+        auto_mode = raw_tpl in ("", "auto")
+        chosen_tpl = raw_tpl if raw_tpl in TEMPLATES else "promo_card" if (images and not videos) else "viral_reel"
         assets = self._load_manifest()
         plan_id = f"plan_{uuid.uuid4().hex[:8]}"
+        catalog_block, valid_ctx = self._full_catalog_prompt_block()
 
         if videos and images:
             resource_mode = "mixed_video_and_images"
@@ -667,21 +1007,28 @@ class VideoStudio:
         else:
             resource_mode = "idea_only_motion_graphics"
 
-        allowed_sources = [str(p) for p in videos] + [str(p) for p in images]
+        tpl_instruction = (
+            "AUTO-CHOOSE the BEST base composition ('viral_reel', 'tech_explainer', or 'promo_card') based on the user goal and media!"
+            if auto_mode
+            else f"Preferred base template: {chosen_tpl} (override only if goal explicitly needs another aspect ratio)."
+        )
+
         prompt = (
             "You are EZAN's SENIOR cinema-grade video director & motion editor (think Apple Keynote / MKBHD / DaVinci Resolve pro).\n"
-            "Work brilliantly with WHATEVER media resources are available — even 1-2 images, a short clip, or zero media.\n\n"
+            "You have full awareness of ALL built-in compositions, ALL community Remotion templates/effects, ALL installed MLT/Kdenlive filters & transitions, and ALL registered audio/LUT/overlay/font assets.\n"
+            "Do NOT restrict yourself — choose the BEST combination that fits THIS exact video and goal.\n\n"
             "PRO EDITORIAL RULES (follow strictly):\n"
             "1. HOOK (0-2.5s): Open on the strongest visual immediately; never leave dead air or redundant intro text.\n"
-            "2. PACING: Change scene/framing every 2-4s (9:16) or 4-7s (16:9). Alternate Ken Burns directions (ken_burns_in -> pan_left -> ken_burns_out -> pan_right) so motion feels intentional and fluid.\n"
-            "3. SHOW, DON'T REPEAT: Never repeat the same phrase across headline, subheadline, AND caption. Keep every text element brief (3-7 words) or leave it empty (\"\").\n"
+            "2. PACING: Change scene/framing every 2-4s (9:16) or 4-7s (16:9). Alternate Ken Burns directions (ken_burns_in -> pan_left -> ken_burns_out -> pan_right).\n"
+            "3. SHOW, DON'T REPEAT: Never repeat the same phrase across headline, subheadline, AND caption. Keep text brief (3-7 words) or empty (\"\").\n"
             "4. SOUND DESIGN: Use at most 1-3 sparse, beat-locked SFX cues on key cuts. Pick music matching mood, or leave music_asset_id=\"\" if user wants silent/clean.\n"
             "5. STRICT MINIMAL TYPOGRAPHY RULE (CRITICAL):\n"
             "   - DEFAULT font_asset_id TO \"\" (clean modern sans-serif). Do NOT force a fancy display font!\n"
             "   - Pick a fancy font_asset_id ONLY when the user explicitly asks for a stylized look OR the genre strongly demands it "
             "(gaming/pixel -> PressStart2P, cyberpunk/sci-fi -> Orbitron/Syne, bold sports/launch poster -> BebasNeue/Anton, luxury/editorial -> PlayfairDisplay/Cinzel, comic/street -> Bangers/PermanentMarker).\n"
-            "   - If the images/video already speak for themselves or already contain embedded text/logos, keep headline/subheadline/cta_text/captions sparse or \"\" so the visuals breathe.\n"
-            "6. OVERLAY/LUT RESTRAINT: Pick at most one subtle LUT and one overlay ONLY if it enhances the mood; otherwise leave \"\".\n\n"
+            "   - If the images/video already speak for themselves or already contain embedded text/logos, keep headline/subheadline/cta_text/captions sparse or \"\" so visuals breathe.\n"
+            "6. SMART EFFECTS SELECTION: Select 1-5 matching IDs from the FULL Community Remotion FX library (community_template_refs), 0-3 subtle installed MLT filters (mlt_filters), and 1-2 MLT transitions (mlt_transitions). Explain briefly in effect_notes where each belongs. Do NOT invent IDs outside the provided lists.\n"
+            "7. OVERLAY/LUT RESTRAINT: Pick at most one subtle LUT and one overlay ONLY if it enhances the mood; otherwise leave \"\".\n\n"
             "Return ONLY a JSON object matching this schema:\n"
             '{"title": str, "template_id": "viral_reel"|"tech_explainer"|"promo_card", '
             '"headline": str, "subheadline": str, "cta_text": str, "accent_color": "#hex", '
@@ -690,94 +1037,100 @@ class VideoStudio:
             '"motion": "ken_burns_in"|"ken_burns_out"|"pan_left"|"pan_right"|"static", "label": str, "caption": str}], '
             '"captions": [{"start_sec": float, "end_sec": float, "text": str}], '
             '"sfx_cues": [{"at_sec": float, "asset_id": str, "note": str}], '
-            '"music_asset_id": str, "font_asset_id": str, "lut_asset_id": str, "overlay_asset_id": str, "rationale": str}\n\n'
+            '"music_asset_id": str, "font_asset_id": str, "lut_asset_id": str, "overlay_asset_id": str, '
+            '"community_template_refs": [str], "mlt_filters": [str], "mlt_transitions": [str], "effect_notes": str, "rationale": str}\n\n'
             f"Resource mode: {resource_mode}\n"
-            f"User goal: {goal or 'Create a clean, cinema-grade social media edit with minimal tasteful typography'}\n"
-            f"Preferred template: {chosen_tpl}\n"
+            f"User goal: {goal or 'Create a clean, cinema-grade edit choosing the best template and effects automatically with minimal tasteful typography'}\n"
+            f"{tpl_instruction}\n"
             f"Target duration (sec): {dur}\n"
             f"Videos provided: {json.dumps([str(p) for p in videos])}\n"
             f"Images provided: {json.dumps([str(p) for p in images])}\n"
-            f"Available templates: {json.dumps(list(TEMPLATES.keys()))}\n"
+            f"{catalog_block}"
             f"Registered assets: {json.dumps([{'id': a['id'], 'type': a['type'], 'mood': a.get('mood')} for a in assets])}\n"
             f"Transcript JSON: {transcript_text}\n"
             f"Overrides -> title={title or 'auto'}, headline={headline or 'auto'}, subheadline={subheadline or 'auto'}, cta={cta_text}, accent={accent_color}"
         )
 
         raw_plan = self._call_gemini_planner(prompt)
-        raw_plan["plan_id"] = plan_id
-        raw_plan["source_video"] = src_path
-        raw_plan["input_images"] = [str(p) for p in images]
-        if title:
-            raw_plan["title"] = title
-        if headline:
-            raw_plan["headline"] = headline
-        if subheadline:
-            raw_plan["subheadline"] = subheadline
-        if raw_plan.get("template_id") not in TEMPLATES:
-            raw_plan["template_id"] = chosen_tpl
-        if not raw_plan.get("duration_sec") or float(raw_plan["duration_sec"]) <= 0:
-            raw_plan["duration_sec"] = dur
+        plan, plan_file = self._validate_and_save_plan(
+            raw_plan=raw_plan, plan_id=plan_id, src_path=src_path,
+            images=images, videos=videos, fallback_tpl=chosen_tpl, dur=dur,
+            assets=assets, valid_ctx=valid_ctx, title=title, headline=headline, subheadline=subheadline,
+        )
+        return self._format_plan_summary(
+            plan, plan_file,
+            f"[SUCCESS] Created Edit Plan '{plan.plan_id}' ({plan.template_id}, {plan.duration_sec}s, mode={resource_mode}, tpl_choice={'auto' if auto_mode else 'manual'})",
+        )
 
-        # Keep only registered asset IDs (prevent hallucinated IDs!)
-        valid_ids = {a["id"] for a in assets}
-        raw_plan["sfx_cues"] = [c for c in (raw_plan.get("sfx_cues") or []) if c.get("asset_id") in valid_ids]
-        for key in ("music_asset_id", "font_asset_id", "lut_asset_id", "overlay_asset_id"):
-            if raw_plan.get(key) not in valid_ids:
-                raw_plan[key] = ""
+    def _revise_plan(self, plan_id: str, feedback: str) -> str:
+        fb = (feedback or "").strip()
+        if not fb:
+            return "[ERROR] Please provide feedback describing what to update in the video."
+        prev = self._load_plan(plan_id)
+        assets = self._load_manifest()
+        catalog_block, valid_ctx = self._full_catalog_prompt_block()
+        videos = [Path(prev.source_video)] if prev.source_video and Path(prev.source_video).is_file() else []
+        images = [Path(p) for p in prev.input_images if p and Path(p).is_file()]
+        new_id = f"plan_{uuid.uuid4().hex[:8]}"
 
-        # Keep only real validated media sources inside scenes[] (never hallucinated paths!)
-        allowed_set = set(allowed_sources)
-        clean_scenes: List[Dict[str, Any]] = []
-        for sc in (raw_plan.get("scenes") or []):
-            kind = str(sc.get("kind") or "text_card").lower()
-            src = str(sc.get("source") or "").strip()
-            if kind in ("video", "image") and src not in allowed_set:
-                kind = "text_card"
-                src = ""
-            clean_scenes.append({
-                "kind": kind if kind in ("video", "image", "text_card") else "text_card",
-                "source": src,
-                "start_sec": max(0.0, float(sc.get("start_sec", 0.0) or 0.0)),
-                "end_sec": max(0.5, float(sc.get("end_sec", dur) or dur)),
-                "motion": sc.get("motion") if sc.get("motion") in ("ken_burns_in", "ken_burns_out", "pan_left", "pan_right", "static") else "ken_burns_in",
-                "label": str(sc.get("label") or ""),
-                "caption": str(sc.get("caption") or ""),
-            })
+        prompt = (
+            "You are EZAN's SENIOR video editor revising an EXISTING EditPlan based on the user's feedback.\n"
+            "Keep everything the user did NOT ask to change, and apply their requested updates cleanly and decisively.\n"
+            "Preserve exact media file paths (source_video/input_images/scene sources).\n"
+            "Respect the minimal typography rule (keep font_asset_id=\"\" unless user asks for a stylized display font or genre requires it).\n"
+            "Return ONLY the FULL updated JSON object matching the exact EditPlan schema (including community_template_refs, mlt_filters, mlt_transitions, effect_notes, rationale).\n\n"
+            f"USER REVISION REQUEST: {fb}\n\n"
+            f"EXISTING PLAN JSON:\n{prev.model_dump_json(indent=2)}\n\n"
+            f"{catalog_block}"
+            f"Registered assets: {json.dumps([{'id': a['id'], 'type': a['type'], 'mood': a.get('mood')} for a in assets])}\n"
+        )
+        raw_plan = self._call_gemini_planner(prompt)
+        plan, plan_file = self._validate_and_save_plan(
+            raw_plan=raw_plan, plan_id=new_id, src_path=prev.source_video,
+            images=images, videos=videos, fallback_tpl=prev.template_id, dur=prev.duration_sec,
+            assets=assets, valid_ctx=valid_ctx, parent_plan_id=prev.plan_id, revision_notes=fb,
+        )
+        # Also refresh Kdenlive project XML automatically
+        try:
+            build_kdenlive_xml(plan, self.kdenlive_dir / f"{plan.plan_id}.kdenlive", asset_map=self._asset_map())
+        except Exception:
+            pass
+        return self._format_plan_summary(
+            plan, plan_file,
+            f"[SUCCESS] Revised Edit Plan '{plan.plan_id}' (from '{prev.plan_id}', {plan.template_id}, {plan.duration_sec}s)",
+        )
 
-        # Fallback: auto-build balanced scenes from whatever images/videos were provided!
-        if not clean_scenes and (images or videos):
-            all_items = [("video", str(v)) for v in videos] + [("image", str(im)) for im in images]
-            motions = ["ken_burns_in", "ken_burns_out", "pan_left", "pan_right"]
-            seg = round(float(raw_plan["duration_sec"]) / len(all_items), 2)
-            for idx, (k, s) in enumerate(all_items):
-                clean_scenes.append({
-                    "kind": k,
-                    "source": s,
-                    "start_sec": round(idx * seg, 2),
-                    "end_sec": round((idx + 1) * seg, 2),
-                    "motion": motions[idx % len(motions)],
-                    "label": Path(s).stem,
-                    "caption": "",
-                })
-        raw_plan["scenes"] = clean_scenes
-
-        plan = EditPlan.model_validate(raw_plan)
-        self.plans_dir.mkdir(parents=True, exist_ok=True)
-        plan_file = self.plans_dir / f"{plan.plan_id}.json"
-        plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
-
-        if self.remotion_active_plan.parent.is_dir():
-            self._write_remotion_bundle(plan)
-
+    def _render_preview(self, plan_id: str = "", quality: str = "preview") -> str:
+        plan = self._load_plan(plan_id)
+        if not (self.remotion_dir / "node_modules").is_dir():
+            return f"[ERROR] Remotion dependencies not installed in {self.remotion_dir}."
+        self._write_remotion_bundle(plan)
+        self.renders_dir.mkdir(parents=True, exist_ok=True)
+        out_mp4 = self.renders_dir / f"{plan.plan_id}.mp4"
+        comp_id = TEMPLATES[plan.template_id]["composition_id"]
+        is_final = (quality or "preview").strip().lower() == "final"
+        cmd = [
+            "npx", "remotion", "render", "src/index.ts", comp_id, str(out_mp4),
+            "--codec=h264",
+            f"--crf={'18' if is_final else '24'}",
+            f"--scale={'1' if is_final else '0.5'}",
+            "--overwrite",
+            "--log=error",
+        ]
+        proc = subprocess.run(
+            cmd,
+            cwd=str(self.remotion_dir),
+            capture_output=True, text=True, timeout=240, shell=False,
+        )
+        if proc.returncode != 0 or not out_mp4.is_file():
+            err_tail = (proc.stderr or proc.stdout or "")[-400:]
+            return f"[ERROR] Remotion render failed: {redact_secrets(err_tail)}"
+        # Persist rendered_video path into plan JSON
+        plan.rendered_video = str(out_mp4)
+        (self.plans_dir / f"{plan.plan_id}.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+        kb = out_mp4.stat().st_size // 1024
         return (
-            f"[SUCCESS] Created Edit Plan '{plan.plan_id}' ({plan.template_id}, {plan.duration_sec}s, mode={resource_mode})\n"
-            f"- Title: {plan.title}\n"
-            f"- Headline: {plan.headline}\n"
-            f"- Scenes: {len(plan.scenes)} | Clips: {len(plan.clips)} | Captions: {len(plan.captions)} | SFX: {len(plan.sfx_cues)}\n"
-            f"- Picked assets: music={plan.music_asset_id or 'none'}, font={plan.font_asset_id or 'default'}, lut={plan.lut_asset_id or 'none'}, overlay={plan.overlay_asset_id or 'none'}\n"
-            f"- Rationale: {plan.rationale}\n"
-            f"- Saved: {plan_file}\n"
-            f"- Next: video_studio(action='build_kdenlive', plan_id='{plan.plan_id}') or open_remotion_studio."
+            f"[SUCCESS] Rendered {'HD final' if is_final else 'preview'} video for '{plan.plan_id}' ({comp_id}, {kb} KB): {out_mp4}"
         )
 
     def _load_plan(self, plan_id: str) -> EditPlan:

@@ -23,6 +23,7 @@ import CognitivePipelineCard from "./components/CognitivePipelineCard";
 import SystemStatusCard from "./components/SystemStatusCard";
 import TodayCard from "./components/TodayCard";
 import MediaTemplateHoverBar from "./components/MediaTemplateHoverBar";
+import VideoPreviewCard from "./components/VideoPreviewCard";
 import ConversationConsole from "./components/ConversationConsole";
 import DockableCard from "./components/DockableCard";
 import GestureOverlay from "./components/GestureOverlay";
@@ -89,8 +90,10 @@ export default function App() {
   const [draggedCardId, setDraggedCardId] = useState(null);
   const [attachedMedia, setAttachedMedia] = useState([]);
   const [mediaRecs, setMediaRecs] = useState(["promo_card", "viral_reel", "tech_explainer"]);
+  const [activeStudioPlan, setActiveStudioPlan] = useState(null);
   const [fileDragActive, setFileDragActive] = useState(false);
   const fileInputRef = useRef(null);
+  const usedVideoStudioRef = useRef(new Set());
   const [dropTargetId, setDropTargetId] = useState(null);
   const [dropWing, setDropWing] = useState(null);
   const [bgEffects, setBgEffects] = useState(saved.bgEffects ?? true);
@@ -480,7 +483,9 @@ export default function App() {
       } else if (evt.type === "tool_start") {
         setActiveTool(evt.tool);
         setCoreState("PROCESSING");
-        if (evt.tool === "see_camera" || evt.tool === "see_screen" || evt.tool === "recall_memories") {
+        if (evt.tool === "video_studio") {
+          usedVideoStudioRef.current.add(evt.requestId);
+        } else if (evt.tool === "see_camera" || evt.tool === "see_screen" || evt.tool === "recall_memories") {
           triggerGesture("Look_Around");
         } else if (evt.tool === "open_application" || evt.tool === "search_web") {
           triggerGesture("Pointing");
@@ -532,6 +537,15 @@ export default function App() {
           setEmotion(parsed.emotion);
           if (emotionResetTimerRef.current) clearTimeout(emotionResetTimerRef.current);
           emotionResetTimerRef.current = setTimeout(() => setEmotion("normal"), 5000);
+        }
+        if (usedVideoStudioRef.current.has(evt.requestId)) {
+          usedVideoStudioRef.current.delete(evt.requestId);
+          fetch("http://127.0.0.1:8000/api/studio/latest")
+            .then((r) => r.json())
+            .then((d) => {
+              if (d?.ok && d.plan) setActiveStudioPlan(d.plan);
+            })
+            .catch(() => {});
         }
         if (voiceOnRef.current && cleanReply.trim()) {
           speakTextRef.current?.(cleanReply);
@@ -628,7 +642,7 @@ export default function App() {
       ]
         .filter(Boolean)
         .join(" and ");
-      const askText = `I received ${what}, Sir. Would you like me to edit ${uploaded.length > 1 ? "them" : "it"} into a video? Hover over the recommended templates above the prompt bar (**${lastRecs.join("**, **")}**) to preview, and click one to start immediately.`;
+      const askText = `I received ${what}, Sir. Click **Auto Edit — Let AI Choose Best** to let me pick the optimal template & effects from the full library and render a live preview right here, or jump straight to **Live** / **Kdenlive**.`;
       setMessages((prev) => [
         ...prev,
         {
@@ -1319,7 +1333,34 @@ export default function App() {
             </p>
           </div>
 
-          {/* Glassmorphism Media Upload + Recommended Template Hover Strip */}
+          {/* Inline Finished Video Preview + Revision Bar */}
+          <AnimatePresence>
+            {activeStudioPlan && (
+              <VideoPreviewCard
+                plan={activeStudioPlan}
+                onPlanUpdated={(nextPlan, summary) => {
+                  setActiveStudioPlan(nextPlan);
+                  if (summary) {
+                    setConsoleOpen(true);
+                    setMessages((prev) => [
+                      ...prev,
+                      {
+                        id: `studio_rev_${Date.now()}`,
+                        role: "assistant",
+                        text: summary,
+                        status: "completed",
+                        timestamp: Date.now(),
+                      },
+                    ]);
+                  }
+                  triggerGesture("Thumbs_Up");
+                }}
+                onClose={() => setActiveStudioPlan(null)}
+              />
+            )}
+          </AnimatePresence>
+
+          {/* Glassmorphism Media Upload + Auto Edit / Optional Template Hover Strip */}
           <AnimatePresence>
             {attachedMedia.length > 0 && (
               <MediaTemplateHoverBar
@@ -1328,7 +1369,11 @@ export default function App() {
                 userGoal={prompt}
                 onRemoveItem={(p) => setAttachedMedia((prev) => prev.filter((i) => i.path !== p))}
                 onClearAll={() => setAttachedMedia([])}
-                onPlanCreated={(summary) => {
+                onPlanCreated={(summary, _planId, planObj) => {
+                  if (planObj) {
+                    setActiveStudioPlan(planObj);
+                    setAttachedMedia([]);
+                  }
                   setConsoleOpen(true);
                   setMessages((prev) => [
                     ...prev,

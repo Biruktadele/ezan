@@ -16,9 +16,9 @@ from typing import Any, Dict, List, Optional
 
 import cv2
 import requests
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from config import (
@@ -224,8 +224,20 @@ class MediaUploadRequest(BaseModel):
 
 class StudioPlanRequest(BaseModel):
     paths: List[str] = Field(default_factory=list)
-    templateId: str = Field(default="viral_reel", max_length=40)
+    templateId: str = Field(default="auto", max_length=40)
     goal: str = Field(default="", max_length=500)
+    autoRender: bool = Field(default=True)
+
+
+class StudioReviseRequest(BaseModel):
+    planId: str = Field(default="", max_length=64)
+    feedback: str = Field(..., min_length=1, max_length=600)
+    autoRender: bool = Field(default=True)
+
+
+class StudioRenderRequest(BaseModel):
+    planId: str = Field(default="", max_length=64)
+    quality: str = Field(default="preview", max_length=16)
 
 
 class StudioOpenRequest(BaseModel):
@@ -264,26 +276,100 @@ def upload_media(body: MediaUploadRequest):
     }
 
 
+@app.get("/api/studio/library")
+def studio_library():
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    return {"ok": True, **vs.get_library_summary()}
+
+
+@app.get("/api/studio/latest")
+def studio_latest():
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    try:
+        return {"ok": True, "plan": vs.get_plan_payload("")}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@app.get("/api/studio/plan/{plan_id}")
+def studio_get_plan(plan_id: str):
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    try:
+        return {"ok": True, "plan": vs.get_plan_payload(plan_id)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@app.get("/api/studio/video/{plan_id}")
+def studio_stream_video(plan_id: str):
+    from core.video_studio import VideoStudio, _safe_id
+    pid = _safe_id(plan_id, "")
+    if not pid:
+        raise HTTPException(status_code=400, detail="Invalid plan ID.")
+    vs = VideoStudio()
+    renders_root = vs.renders_dir.resolve()
+    target = (renders_root / f"{pid}.mp4").resolve()
+    if renders_root not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="Rendered video not found.")
+    return FileResponse(str(target), media_type="video/mp4", filename=f"{pid}.mp4")
+
+
 @app.post("/api/studio/plan")
 def studio_plan(body: StudioPlanRequest):
     from core.video_studio import VideoStudio
     vs = VideoStudio()
     primary = body.paths[0] if body.paths else ""
     extras = body.paths[1:] if len(body.paths) > 1 else []
+    tpl_arg = (body.templateId or "auto").strip().lower()
     out = vs.execute(
         "plan_edit",
         input_path=primary,
         extra_paths=extras,
-        template_id=body.templateId,
+        template_id=tpl_arg,
         goal=body.goal,
     )
     if "[SUCCESS]" not in out:
         return {"ok": False, "error": out}
     m = re.search(r"'(plan_[a-f0-9]+)'", out)
     plan_id = m.group(1) if m else ""
+    render_msg = ""
     if plan_id:
         vs.execute("build_kdenlive", plan_id=plan_id)
-    return {"ok": True, "planId": plan_id, "summary": out}
+        if body.autoRender:
+            render_msg = vs.execute("render_preview", plan_id=plan_id, quality="preview")
+    plan_payload = vs.get_plan_payload(plan_id) if plan_id else None
+    return {"ok": True, "planId": plan_id, "summary": out, "renderMessage": render_msg, "plan": plan_payload}
+
+
+@app.post("/api/studio/revise")
+def studio_revise(body: StudioReviseRequest):
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    out = vs.execute("revise_plan", plan_id=body.planId, feedback=body.feedback)
+    if "[SUCCESS]" not in out:
+        return {"ok": False, "error": out}
+    m = re.search(r"'(plan_[a-f0-9]+)'", out)
+    plan_id = m.group(1) if m else body.planId
+    render_msg = ""
+    if plan_id and body.autoRender:
+        render_msg = vs.execute("render_preview", plan_id=plan_id, quality="preview")
+    plan_payload = vs.get_plan_payload(plan_id) if plan_id else None
+    return {"ok": True, "planId": plan_id, "summary": out, "renderMessage": render_msg, "plan": plan_payload}
+
+
+@app.post("/api/studio/render")
+def studio_render(body: StudioRenderRequest):
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    q = "final" if (body.quality or "").strip().lower() == "final" else "preview"
+    out = vs.execute("render_preview", plan_id=body.planId, quality=q)
+    if "[SUCCESS]" not in out:
+        return {"ok": False, "error": out}
+    plan_payload = vs.get_plan_payload(body.planId)
+    return {"ok": True, "message": out, "plan": plan_payload}
 
 
 @app.post("/api/studio/open")

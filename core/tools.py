@@ -441,8 +441,10 @@ class JarvisTools:
         title: str = "",
         headline: str = "",
         subheadline: str = "",
-        cta_text: str = "Stay Connected",
+        cta_text: str = "",
         accent_color: str = "#00E5FF",
+        feedback: str = "",
+        quality: str = "preview",
     ) -> str:
         return self.video_studio.execute(
             action=action,
@@ -460,6 +462,8 @@ class JarvisTools:
             subheadline=subheadline,
             cta_text=cta_text,
             accent_color=accent_color,
+            feedback=feedback,
+            quality=quality,
         )
 
     @property
@@ -1334,8 +1338,10 @@ class JarvisTools:
                 title=str(arguments.get("title", "") or ""),
                 headline=str(arguments.get("headline", "") or ""),
                 subheadline=str(arguments.get("subheadline", "") or ""),
-                cta_text=str(arguments.get("cta_text", "Stay Connected") or "Stay Connected"),
+                cta_text=str(arguments.get("cta_text", "") or ""),
                 accent_color=str(arguments.get("accent_color", "#00E5FF") or "#00E5FF"),
+                feedback=str(arguments.get("feedback", "") or ""),
+                quality=str(arguments.get("quality", "preview") or "preview"),
             )
         elif tool_name == "video_edit":
             extra = arguments.get("extra_paths")
@@ -2208,7 +2214,7 @@ AVAILABLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "video_studio",
-            "description": "Hybrid AI Video Studio (FFmpeg proxy/transcript + Gemini JSON Edit Plan + live Kdenlive MLT XML + live Remotion Studio templates + asset manifest). Actions: status, list_templates, list_assets, add_asset, prepare_proxy, plan_edit, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio.",
+            "description": "Hybrid AI Video Studio (FFmpeg + Gemini Auto-Planner recognizing ALL 3 built-in templates, 134+ community Remotion FX templates, 500+ MLT/Kdenlive filters & 58 transitions + live Kdenlive + live Remotion Studio + inline MP4 preview rendering & iterative revision). Actions: status, list_templates, list_effects, list_assets, add_asset, prepare_proxy, plan_edit, revise_plan, render_preview, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -2216,7 +2222,9 @@ AVAILABLE_TOOLS = [
                     "input_path": {"type": "string", "description": "Primary source video, image, or asset file path."},
                     "extra_paths": {"type": "array", "items": {"type": "string"}, "description": "Additional video/image paths for mixed or image-only storyboards."},
                     "goal": {"type": "string", "description": "Editing goal for Gemini planner (plan_edit)."},
-                    "template_id": {"type": "string", "description": "'viral_reel' (9:16), 'tech_explainer' (16:9), or 'promo_card' (9:16)."},
+                    "feedback": {"type": "string", "description": "Revision instructions for updating an existing edit plan (revise_plan)."},
+                    "quality": {"type": "string", "description": "'preview' (fast inline HUD MP4) or 'final' (full 1080p CRF 18)."},
+                    "template_id": {"type": "string", "description": "'auto' (recommended — AI chooses best base template & FX from full library), or override 'viral_reel', 'tech_explainer', 'promo_card'."},
                     "plan_id": {"type": "string", "description": "Saved edit plan ID (optional — defaults to latest)."},
                     "asset_type": {"type": "string", "description": "Asset category: 'sfx', 'music', 'lut', 'logo', or 'overlay'."},
                     "mood": {"type": "string", "description": "Asset mood tag (e.g. 'energetic', 'calm', 'tech')."},
