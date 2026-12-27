@@ -7,10 +7,12 @@ import asyncio
 import base64
 import json
 import os
+import re
 import threading
 import time
+import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import cv2
 import requests
@@ -21,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from config import (
     AUTO_RESTORE_SESSION,
+    DATA_DIR,
     LLM_NUM_CTX,
     OLLAMA_HOST,
     OLLAMA_KEEP_ALIVE,
@@ -204,6 +207,97 @@ class ReminderCreateRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=500)
     in_minutes: Optional[float] = Field(default=None, ge=0.0, le=525600.0)
     at_time: Optional[str] = Field(default=None, max_length=64)
+
+
+_UPLOAD_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
+_UPLOAD_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+_UPLOAD_ALLOWED_EXTS = _UPLOAD_VIDEO_EXTS | _UPLOAD_IMAGE_EXTS
+_UPLOAD_DIR = DATA_DIR / "video_studio" / "uploads"
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_MAX_UPLOAD_B64_CHARS = 140 * 1024 * 1024  # ~100 MB raw
+
+
+class MediaUploadRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=180)
+    contentBase64: str = Field(..., min_length=1, max_length=_MAX_UPLOAD_B64_CHARS)
+
+
+class StudioPlanRequest(BaseModel):
+    paths: List[str] = Field(default_factory=list)
+    templateId: str = Field(default="viral_reel", max_length=40)
+    goal: str = Field(default="", max_length=500)
+
+
+class StudioOpenRequest(BaseModel):
+    target: str = Field(..., max_length=24)
+    planId: str = Field(default="", max_length=64)
+
+
+@app.post("/api/media/upload")
+def upload_media(body: MediaUploadRequest):
+    safe_base = _SAFE_NAME_RE.sub("_", Path(body.filename).name).strip("._")
+    ext = Path(safe_base).suffix.lower()
+    if ext not in _UPLOAD_ALLOWED_EXTS:
+        return {"ok": False, "error": f"Unsupported media type '{ext}'."}
+    try:
+        raw = base64.b64decode(body.contentBase64, validate=True)
+    except Exception:
+        return {"ok": False, "error": "Invalid base64 payload."}
+    if not raw or len(raw) > 100 * 1024 * 1024:
+        return {"ok": False, "error": "File is empty or exceeds 100 MB limit."}
+    _UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    stem = Path(safe_base).stem[:48] or "media"
+    dest = (_UPLOAD_DIR / f"{stem}_{uuid.uuid4().hex[:6]}{ext}").resolve()
+    if _UPLOAD_DIR.resolve() not in dest.parents:
+        return {"ok": False, "error": "Blocked unsafe destination path."}
+    dest.write_bytes(raw)
+    os.chmod(dest, 0o600)
+    kind = "video" if ext in _UPLOAD_VIDEO_EXTS else "image"
+    recs = ["viral_reel", "tech_explainer", "promo_card"] if kind == "video" else ["promo_card", "viral_reel", "tech_explainer"]
+    return {
+        "ok": True,
+        "path": str(dest),
+        "name": Path(body.filename).name,
+        "kind": kind,
+        "sizeBytes": len(raw),
+        "recommendedTemplates": recs,
+    }
+
+
+@app.post("/api/studio/plan")
+def studio_plan(body: StudioPlanRequest):
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    primary = body.paths[0] if body.paths else ""
+    extras = body.paths[1:] if len(body.paths) > 1 else []
+    out = vs.execute(
+        "plan_edit",
+        input_path=primary,
+        extra_paths=extras,
+        template_id=body.templateId,
+        goal=body.goal,
+    )
+    if "[SUCCESS]" not in out:
+        return {"ok": False, "error": out}
+    m = re.search(r"'(plan_[a-f0-9]+)'", out)
+    plan_id = m.group(1) if m else ""
+    if plan_id:
+        vs.execute("build_kdenlive", plan_id=plan_id)
+    return {"ok": True, "planId": plan_id, "summary": out}
+
+
+@app.post("/api/studio/open")
+def studio_open(body: StudioOpenRequest):
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    tgt = body.target.strip().lower()
+    if tgt == "kdenlive":
+        out = vs.execute("open_kdenlive", plan_id=body.planId)
+    elif tgt == "remotion":
+        out = vs.execute("open_remotion_studio")
+    else:
+        return {"ok": False, "message": f"Unknown editor target '{tgt}'."}
+    return {"ok": "[SUCCESS]" in out, "message": out}
 
 
 @app.get("/api/alerts")

@@ -7,6 +7,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Paperclip,
   Send,
   SlidersHorizontal,
   Terminal,
@@ -21,6 +22,7 @@ import CommandsCard from "./components/CommandsCard";
 import CognitivePipelineCard from "./components/CognitivePipelineCard";
 import SystemStatusCard from "./components/SystemStatusCard";
 import TodayCard from "./components/TodayCard";
+import MediaTemplateHoverBar from "./components/MediaTemplateHoverBar";
 import ConversationConsole from "./components/ConversationConsole";
 import DockableCard from "./components/DockableCard";
 import GestureOverlay from "./components/GestureOverlay";
@@ -85,6 +87,10 @@ export default function App() {
   const [layout, setLayout] = useState(initialLayout);
   const [resizingSide, setResizingSide] = useState(null); // "left" | "right" | null
   const [draggedCardId, setDraggedCardId] = useState(null);
+  const [attachedMedia, setAttachedMedia] = useState([]);
+  const [mediaRecs, setMediaRecs] = useState(["promo_card", "viral_reel", "tech_explainer"]);
+  const [fileDragActive, setFileDragActive] = useState(false);
+  const fileInputRef = useRef(null);
   const [dropTargetId, setDropTargetId] = useState(null);
   const [dropWing, setDropWing] = useState(null);
   const [bgEffects, setBgEffects] = useState(saved.bgEffects ?? true);
@@ -571,6 +577,75 @@ export default function App() {
 
   const triggerGesture = (name, explicit = false) => {
     setGestureRequest({ name, explicit, id: Date.now() + Math.random() });
+  };
+
+  const handleUploadFiles = async (fileList) => {
+    const files = Array.from(fileList || []).filter(
+      (f) => f && (/^(image|video)\//i.test(f.type) || /\.(mp4|mov|mkv|webm|avi|png|jpe?g|webp)$/i.test(f.name))
+    );
+    if (!files.length) return;
+
+    const uploaded = [];
+    let lastRecs = ["promo_card", "viral_reel", "tech_explainer"];
+    for (const file of files.slice(0, 6)) {
+      try {
+        const b64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const str = String(reader.result || "");
+            resolve(str.includes(",") ? str.split(",", 2)[1] : str);
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+        const res = await fetch("http://127.0.0.1:8000/api/media/upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ filename: file.name, contentBase64: b64 }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          uploaded.push({ path: data.path, name: data.name, kind: data.kind });
+          if (Array.isArray(data.recommendedTemplates)) lastRecs = data.recommendedTemplates;
+        }
+      } catch {
+        // ignore failed file
+      }
+    }
+
+    if (!uploaded.length) return;
+    setAttachedMedia((prev) => [...prev, ...uploaded].slice(-8));
+    setMediaRecs(lastRecs);
+    setConsoleOpen(true);
+
+    // Proactively ask Biruk right away if he didn't type an edit command!
+    if (!prompt.trim()) {
+      const vidN = uploaded.filter((u) => u.kind === "video").length;
+      const imgN = uploaded.filter((u) => u.kind === "image").length;
+      const what = [
+        vidN ? `${vidN} video${vidN > 1 ? "s" : ""}` : null,
+        imgN ? `${imgN} image${imgN > 1 ? "s" : ""}` : null,
+      ]
+        .filter(Boolean)
+        .join(" and ");
+      const askText = `I received ${what}, Sir. Would you like me to edit ${uploaded.length > 1 ? "them" : "it"} into a video? Hover over the recommended templates above the prompt bar (**${lastRecs.join("**, **")}**) to preview, and click one to start immediately.`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `media_${Date.now()}`,
+          role: "assistant",
+          text: askText,
+          status: "completed",
+          ts: Date.now(),
+        },
+      ]);
+      if (voiceOnRef.current) {
+        speakTextRef.current?.(
+          `I received ${what}, Sir. Would you like me to edit it into a video? Hover a template to preview.`
+        );
+      }
+      triggerGesture("Pointing");
+    }
   };
 
   const dispatchAiRequest = (historyForApi, assistantMsgId) => {
@@ -1157,7 +1232,39 @@ export default function App() {
               {leftOpen && renderWing("left")}
 
               {/* CENTER HERO STAGE */}
-              <section className="relative flex flex-col items-center justify-end min-h-0">
+              <section
+                onDragOver={(e) => {
+                  if (e.dataTransfer?.types?.includes("Files")) {
+                    e.preventDefault();
+                    setFileDragActive(true);
+                  }
+                }}
+                onDragLeave={(e) => {
+                  if (e.currentTarget === e.target) setFileDragActive(false);
+                }}
+                onDrop={(e) => {
+                  if (e.dataTransfer?.files?.length) {
+                    e.preventDefault();
+                    setFileDragActive(false);
+                    handleUploadFiles(e.dataTransfer.files);
+                  }
+                }}
+                className="relative flex flex-col items-center justify-end min-h-0"
+              >
+          {/* Glassmorphism Drag-and-Drop Overlay for Video / Image */}
+          <AnimatePresence>
+            {fileDragActive && (
+              <div className="pointer-events-none absolute inset-4 z-40 rounded-3xl bg-[#041426]/72 backdrop-blur-xl border-2 border-dashed border-[#00E5FF]/80 shadow-[0_0_40px_rgba(0,229,255,0.28)] flex flex-col items-center justify-center gap-2 text-center">
+                <Paperclip className="w-10 h-10 text-[#00E5FF]" />
+                <div className="font-display text-lg tracking-[0.22em] text-[#E5F7FF]">
+                  DROP VIDEO OR IMAGE
+                </div>
+                <div className="text-xs font-mono-hud text-[#9CC5DA]">
+                  EZAN will analyze it & recommend editing templates live
+                </div>
+              </div>
+            )}
+          </AnimatePresence>
           {/* 3D WebGL Iron Man / JARVIS Core */}
           <div className="absolute inset-0 bottom-20">
             <JarvisCore3D
@@ -1201,11 +1308,56 @@ export default function App() {
             </p>
           </div>
 
+          {/* Glassmorphism Media Upload + Recommended Template Hover Strip */}
+          <AnimatePresence>
+            {attachedMedia.length > 0 && (
+              <MediaTemplateHoverBar
+                items={attachedMedia}
+                recommendedIds={mediaRecs}
+                onRemoveItem={(p) => setAttachedMedia((prev) => prev.filter((i) => i.path !== p))}
+                onClearAll={() => setAttachedMedia([])}
+                onPlanCreated={(summary) => {
+                  setConsoleOpen(true);
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      id: `studio_${Date.now()}`,
+                      role: "assistant",
+                      text: summary,
+                      status: "completed",
+                      ts: Date.now(),
+                    },
+                  ]);
+                  triggerGesture("Thumbs_Up");
+                }}
+              />
+            )}
+          </AnimatePresence>
+
           {/* Glowing Floating Prompt Pill */}
           <form
             onSubmit={handleSubmit}
-            className="relative z-20 w-full max-w-xl flex items-center gap-3 px-2.5 py-2 rounded-full bg-[#071321]/88 border border-[#00E5FF]/55 shadow-[0_10px_32px_rgba(3,8,17,0.78),0_0_22px_rgba(0,229,255,0.16),inset_0_1px_0_rgba(0,229,255,0.2)] backdrop-blur-md focus-within:border-[#00E5FF]/85 focus-within:shadow-[0_10px_32px_rgba(3,8,17,0.8),0_0_28px_rgba(0,229,255,0.26)] transition-all"
+            className="relative z-20 w-full max-w-xl flex items-center gap-2.5 px-2.5 py-2 rounded-full bg-[#071321]/88 border border-[#00E5FF]/55 shadow-[0_10px_32px_rgba(3,8,17,0.78),0_0_22px_rgba(0,229,255,0.16),inset_0_1px_0_rgba(0,229,255,0.2)] backdrop-blur-md focus-within:border-[#00E5FF]/85 focus-within:shadow-[0_10px_32px_rgba(3,8,17,0.8),0_0_28px_rgba(0,229,255,0.26)] transition-all"
           >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,video/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                handleUploadFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Attach image or video for AI editing"
+              className="hud-focus w-10 h-10 rounded-full flex items-center justify-center shrink-0 bg-[#0A1928] border border-[#00E5FF]/35 text-[#79DDF2] hover:text-[#E5F7FF] hover:border-[#00E5FF]/80 hover:bg-[#00E5FF]/15 transition cursor-pointer"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={toggleMic}
