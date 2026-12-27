@@ -61,10 +61,12 @@ export const TrailerHype: React.FC<TrailerHypeProps> = ({ plan }) => {
           text={text}
           styleMode={effectiveStyle}
           accentColor={accent}
+          barBgColor={plan?.bar_bg_hex || "#FFFFFF"}
+          barTextColor={plan?.bar_text_hex || "#060606"}
           fontFamily={fontFamily}
           sceneStartFrame={sceneStartF}
           accentLastWord={scene?.accent_last_word !== false || isOutro || index === 0}
-          topHeader={isOutro && plan?.date_label ? plan.date_label : undefined}
+          topHeader={scene?.top_header || (isOutro && plan?.date_label ? plan.date_label : undefined)}
           placement="center"
           fontSize={index === 0 ? 96 : isOutro ? 90 : 80}
         />
@@ -113,6 +115,18 @@ export const TrailerHype: React.FC<TrailerHypeProps> = ({ plan }) => {
           background: "radial-gradient(ellipse at center, rgba(0,0,0,0) 52%, rgba(0,0,0,0.52) 100%)",
         }}
       />
+
+      {/* Global final transition-shadow fade covering ALL layers (video + text + footer) */}
+      {(() => {
+        const endFadeSec = Number(plan?.end_shadow_fade_sec || 0);
+        if (endFadeSec <= 0.05) return null;
+        const totalF = Math.max(fps, Math.round(totalSec * fps));
+        const fadeF = Math.max(8, Math.round(endFadeSec * fps));
+        const rem = Math.max(0, totalF - frame);
+        if (rem >= fadeF) return null;
+        const op = interpolate(rem, [0, fadeF], [0.96, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+        return <AbsoluteFill style={{ pointerEvents: "none", backgroundColor: "#000000", opacity: op }} />;
+      })()}
     </AbsoluteFill>
   );
 };

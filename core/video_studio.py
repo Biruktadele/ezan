@@ -132,9 +132,16 @@ class StoryboardScene(BaseModel):
     end_sec: float = Field(gt=0.0)
     motion: Literal["ken_burns_in", "ken_burns_out", "pan_left", "pan_right", "static"] = "ken_burns_in"
     layout: Literal["full", "split_3_horizontal", "black_title", "phone_card"] = "full"
-    transition: Literal["dissolve", "hard_cut", "flash_white", "flash_cream", "slide_left", "zoom_blur"] = "dissolve"
+    transition: Literal["none", "dissolve", "hard_cut", "flash_white", "flash_cream", "slide_left", "zoom_blur", "fade_from_black"] = "dissolve"
+    transition_out: Literal["none", "dissolve", "hard_cut", "flash_white", "flash_cream", "fade_to_black", "shadow_fade"] = "none"
     text_style: Literal["auto", "none", "boxed_editorial", "minimal_clean", "glitch_punch", "centered_bold"] = "auto"
     accent_last_word: bool = True
+    top_header: str = ""
+    vignette_strength: float = Field(default=0.55, ge=0.0, le=1.0)
+    shadow_fade_sec: float = Field(default=0.0, ge=0.0, le=5.0)
+    bg_color: str = ""
+    glow_color: str = ""
+    ghost_echo: bool = False
     label: str = ""
     caption: str = ""
 
@@ -281,6 +288,11 @@ class EditPlan(BaseModel):
     has_voiceover: bool = False
     external_audio_path: str = ""
     mute_internal_audio: bool = False
+    bar_bg_hex: str = "#FFFFFF"
+    bar_text_hex: str = "#060606"
+    glow_hex: str = "#0E3E4A"
+    global_vignette: float = Field(default=0.55, ge=0.0, le=1.0)
+    end_shadow_fade_sec: float = Field(default=0.0, ge=0.0, le=6.0)
     effect_notes: str = ""
     parent_plan_id: str = ""
     revision_notes: str = ""
@@ -613,6 +625,21 @@ class VideoStudio:
                 return self._extract_audio(input_path=input_path, mood=mood, tags=tags)
             if act == "merge_audio":
                 return self._merge_audio_action(video_path=input_path, audio_path=audio_path, plan_id=plan_id)
+            if act == "clone_style":
+                return self._clone_style(input_path=input_path, style_name=title or tags)
+            if act == "list_styles":
+                return self._list_styles()
+            if act == "plan_from_style":
+                return self._plan_from_style(
+                    style_id=template_id or plan_id,
+                    input_path=input_path,
+                    extra_paths=extra_paths or [],
+                    brand_name=title,
+                    brand_handle=subheadline,
+                    date_label=headline,
+                    cta_text=cta_text,
+                    goal=goal,
+                )
             if act == "prepare_proxy":
                 return self._prepare_proxy(input_path=input_path)
             if act == "plan_edit":
@@ -638,8 +665,9 @@ class VideoStudio:
                 return self._list_plans()
             return (
                 f"[ERROR] Unknown video_studio action '{action}'. Use: status, list_templates, "
-                "list_effects, list_assets, add_asset, prepare_proxy, plan_edit, revise_plan, "
-                "render_preview, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio."
+                "list_effects, list_assets, add_asset, extract_audio, merge_audio, clone_style, "
+                "list_styles, plan_from_style, prepare_proxy, plan_edit, revise_plan, render_preview, "
+                "list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio."
             )
         except Exception as exc:
             return f"[ERROR] video_studio '{act}' failed: {redact_secrets(str(exc))}"
@@ -1208,6 +1236,194 @@ class VideoStudio:
         })
         self._save_manifest(items)
         return f"[SUCCESS] Extracted original soundtrack ({dur}s, {out_wav.stat().st_size // 1024} KB) as '{asset_id}' -> {out_wav}"
+
+    def _list_styles(self) -> str:
+        sdir = self.data_dir / "style_templates"
+        if not sdir.is_dir():
+            return "No cloned style blueprints yet. Run clone_style on a reference video."
+        files = sorted(sdir.glob("*.json"))
+        if not files:
+            return "No cloned style blueprints yet."
+        lines = [f"Cloned Style Blueprints ({len(files)}):"]
+        for f in files:
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                lines.append(
+                    f"- [{d.get('style_id', f.stem)}] {d.get('name', f.stem)} "
+                    f"({d.get('duration_sec')}s, {len(d.get('scenes', []))} scenes, end_fade={d.get('end_shadow_fade_sec', 0)}s)"
+                )
+            except Exception:
+                lines.append(f"- [{f.stem}]")
+        return "\n".join(lines)
+
+    def _clone_style(self, input_path: str, style_name: str = "") -> str:
+        """Full AI clone: extract original audio + 30fps OpenCV frame scan + native Gemini MP4 understanding."""
+        ok, src, err = self._validate_media(input_path)
+        if not ok or src is None:
+            return f"[BLOCKED] {err}"
+        ext_out = self._extract_audio(input_path=str(src), mood="reference", tags="cloned_style")
+        if "[SUCCESS]" not in ext_out:
+            return ext_out
+        m = re.search(r"->\s*(.+\.wav)", ext_out)
+        if not m:
+            return f"[ERROR] Could not locate extracted soundtrack path from: {ext_out}"
+        wav_path = Path(m.group(1).strip())
+        assets = self._load_manifest()
+        font_ids = [a["id"] for a in assets if str(a.get("type", "")).lower() == "font"]
+        lut_ids = [a["id"] for a in assets if str(a.get("type", "")).lower() == "lut"]
+        from core.style_cloner import clone_style_from_video
+        bp, bp_file = clone_style_from_video(
+            video_path=src,
+            extracted_audio=wav_path,
+            out_dir=self.data_dir / "style_templates",
+            font_ids=font_ids,
+            lut_ids=lut_ids,
+            style_name=style_name,
+        )
+        return (
+            f"[SUCCESS] Cloned frame-accurate StyleBlueprint '{bp.style_id}' ({bp.duration_sec}s @ {bp.fps}fps)\n"
+            f"- OpenCV scanned: {bp.cv_summary.get('total_frames')} frames, {bp.cv_summary.get('cut_count')} cuts, "
+            f"mean_vignette={bp.cv_summary.get('mean_vignette_strength')}, end_shadow_fade={bp.end_shadow_fade_sec}s\n"
+            f"- Palette: bg={bp.background_hex}, bar={bp.bar_bg_hex}, accent={bp.accent_hex}, glow={bp.glow_hex}\n"
+            f"- Font: {bp.font_asset_id or 'default'} | LUT: {bp.lut_asset_id or 'none'} | Audio booms: {len(bp.boom_hits_sec)}\n"
+            f"- Extracted Audio: {wav_path}\n"
+            f"- Scenes planned by AI: {len(bp.scenes)}\n"
+            f"- Notes: {bp.analysis_notes}\n"
+            f"- Saved: {bp_file}"
+        )
+
+    def _plan_from_style(
+        self,
+        style_id: str,
+        input_path: str,
+        extra_paths: List[str],
+        brand_name: str = "",
+        brand_handle: str = "",
+        date_label: str = "",
+        cta_text: str = "",
+        goal: str = "",
+    ) -> str:
+        """Apply a cloned StyleBlueprint frame-for-frame onto your new media + original soundtrack."""
+        from core.style_cloner import StyleBlueprint
+        sdir = self.data_dir / "style_templates"
+        sid = _safe_id(style_id, "")
+        bp_file = sdir / f"{sid}.json" if sid else None
+        if not bp_file or not bp_file.is_file():
+            files = sorted(sdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if sdir.is_dir() else []
+            if not files:
+                return "[ERROR] No StyleBlueprint found. Run clone_style first."
+            bp_file = files[0]
+        bp = StyleBlueprint.model_validate_json(bp_file.read_text(encoding="utf-8"))
+
+        raw_inputs = ([input_path] if input_path else []) + list(extra_paths or [])
+        media_paths: List[Path] = []
+        for rp in raw_inputs:
+            if not str(rp or "").strip():
+                continue
+            ok, resolved, err = self._validate_media(rp)
+            if not ok or resolved is None:
+                return f"[BLOCKED] {err}"
+            media_paths.append(resolved)
+
+        # Smart slot mapping: prefer filenames containing phone/feed/end/profile/broll, otherwise cycle cleanly
+        def _pick_by_hint(hints: Tuple[str, ...], fallback_idx: int) -> str:
+            for p in media_paths:
+                nm = p.stem.lower()
+                if any(h in nm for h in hints):
+                    return str(p)
+            return str(media_paths[fallback_idx % len(media_paths)]) if media_paths else ""
+
+        brolls = [str(p) for p in media_paths if "broll" in p.stem.lower() or "split" in p.stem.lower()]
+        if len(brolls) < 3:
+            brolls = [str(p) for p in media_paths[:3]]
+
+        scenes: List[Dict[str, Any]] = []
+        broll_i = 0
+        for idx, sc in enumerate(bp.scenes):
+            src = ""
+            extras: List[str] = []
+            kind = "text_card"
+            if sc.layout == "split_3_horizontal" or sc.media_slot == "split_3":
+                extras = brolls[:3]
+                src = extras[0] if extras else ""
+                kind = "image" if src else "text_card"
+            elif sc.media_slot == "phone_showcase":
+                src = _pick_by_hint(("feed", "showcase", "profile", "phone"), idx)
+                kind = "image" if src else "text_card"
+            elif sc.media_slot == "phone_endcard":
+                src = _pick_by_hint(("end", "poster", "card", "logo"), idx)
+                kind = "image" if src else "text_card"
+            elif sc.media_slot == "broll" or (sc.layout == "full" and media_paths):
+                if brolls:
+                    src = brolls[broll_i % len(brolls)]
+                    broll_i += 1
+                else:
+                    src = str(media_paths[idx % len(media_paths)])
+                kind = "video" if Path(src).suffix.lower() in {".mp4", ".mov", ".mkv", ".webm", ".avi"} else "image"
+
+            if sc.layout == "black_title":
+                src = ""
+                kind = "text_card"
+
+            scenes.append({
+                "kind": kind,
+                "source": src,
+                "extra_sources": extras,
+                "start_sec": sc.start_sec,
+                "end_sec": sc.end_sec,
+                "motion": sc.motion,
+                "layout": sc.layout,
+                "transition": sc.transition_in,
+                "transition_out": sc.transition_out,
+                "text_style": sc.text_style,
+                "accent_last_word": sc.accent_last_word,
+                "top_header": sc.top_header or (date_label if sc.ghost_echo else ""),
+                "vignette_strength": sc.vignette_strength,
+                "shadow_fade_sec": sc.shadow_fade_sec,
+                "bg_color": sc.bg_color or bp.background_hex,
+                "glow_color": sc.glow_color or (bp.glow_hex if sc.layout == "phone_card" else ""),
+                "ghost_echo": sc.ghost_echo,
+                "label": f"Scene {idx + 1}",
+                "caption": sc.sample_text,
+            })
+
+        plan_id = f"plan_{uuid.uuid4().hex[:8]}"
+        plan = EditPlan.model_validate({
+            "plan_id": plan_id,
+            "title": f"{brand_name or bp.name} (AI Cloned)",
+            "template_id": "trailer_hype",
+            "source_video": "",
+            "input_images": [str(p) for p in media_paths],
+            "headline": "",
+            "cta_text": cta_text or "STAY TUNED",
+            "accent_color": bp.accent_hex,
+            "bar_bg_hex": bp.bar_bg_hex,
+            "bar_text_hex": bp.bar_text_hex,
+            "glow_hex": bp.glow_hex,
+            "global_vignette": bp.global_vignette,
+            "end_shadow_fade_sec": bp.end_shadow_fade_sec,
+            "duration_sec": bp.duration_sec,
+            "scenes": scenes,
+            "text_style": "boxed_editorial",
+            "brand_name": brand_name,
+            "brand_handle": brand_handle,
+            "date_label": date_label,
+            "has_voiceover": False,
+            "external_audio_path": bp.extracted_audio,
+            "mute_internal_audio": bool(bp.extracted_audio),
+            "font_asset_id": bp.font_asset_id,
+            "lut_asset_id": bp.lut_asset_id,
+            "rationale": f"AI-cloned frame-for-frame from '{bp.name}' ({len(bp.scenes)} scenes, {bp.duration_sec}s @ {bp.fps}fps, end_shadow_fade={bp.end_shadow_fade_sec}s). {goal}".strip(),
+        })
+        self.plans_dir.mkdir(parents=True, exist_ok=True)
+        plan_file = self.plans_dir / f"{plan.plan_id}.json"
+        plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+        if self.remotion_active_plan.parent.is_dir():
+            self._write_remotion_bundle(plan)
+        return self._format_plan_summary(
+            plan, plan_file,
+            f"[SUCCESS] Applied AI StyleBlueprint '{bp.style_id}' -> Edit Plan '{plan.plan_id}' ({plan.duration_sec}s, {len(plan.scenes)} exact scenes, end_shadow_fade={plan.end_shadow_fade_sec}s)",
+        )
 
     def _merge_audio_file(self, video_path: Path, audio_path: Path, out_path: Path) -> Tuple[bool, str]:
         """Step 3: Mux a silent rendered video with an extracted original soundtrack without re-encoding video."""

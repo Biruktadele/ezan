@@ -68,6 +68,8 @@ export const DynamicTextOverlay: React.FC<{
   text: string;
   styleMode: string;
   accentColor: string;
+  barBgColor?: string;
+  barTextColor?: string;
   fontFamily: string;
   sceneStartFrame: number;
   accentLastWord?: boolean;
@@ -78,6 +80,8 @@ export const DynamicTextOverlay: React.FC<{
   text,
   styleMode,
   accentColor,
+  barBgColor = "#FFFFFF",
+  barTextColor = "#060606",
   fontFamily,
   sceneStartFrame,
   accentLastWord = true,
@@ -169,8 +173,8 @@ export const DynamicTextOverlay: React.FC<{
                     key={ti}
                     style={{
                       display: "inline-block",
-                      backgroundColor: tok.isAccent ? accentColor : "#FFFFFF",
-                      color: tok.isAccent ? "#FFFFFF" : "#060606",
+                      backgroundColor: tok.isAccent ? accentColor : barBgColor,
+                      color: tok.isAccent ? "#FFFFFF" : barTextColor,
                       fontFamily,
                       fontSize: baseSize,
                       fontWeight: 900,
@@ -315,10 +319,17 @@ export const SceneStage: React.FC<{ plan: any }> = ({ plan }) => {
     let sceneOpacity = 1;
     let sceneTx = 0;
     let zoomEntry = 1;
+    const transitionOut: string = active.transition_out || "none";
+    const sceneShadowFadeSec = Number(active.shadow_fade_sec || 0);
+    const outFadeFrames = sceneShadowFadeSec > 0 ? Math.max(8, Math.round(sceneShadowFadeSec * fps)) : 18;
+    let exitShadowOpacity = 0;
+
     if (transition === "dissolve") {
       const fin = interpolate(localF, [0, 7], [0.22, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
       const fout = interpolate(endF - frame, [0, 7], [0.28, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
       sceneOpacity = Math.min(fin, fout);
+    } else if (transition === "fade_from_black") {
+      sceneOpacity = interpolate(localF, [0, 12], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
     } else if (transition === "slide_left") {
       const sp = spring({ frame: localF, fps, config: { mass: 0.6, stiffness: 210, damping: 20, overshootClamping: true } });
       sceneTx = interpolate(sp, [0, 1], [14, 0]);
@@ -359,6 +370,39 @@ export const SceneStage: React.FC<{ plan: any }> = ({ plan }) => {
       );
     }
 
+    // Transition OUT (exact scene fade-to-black / cinematic transition shadow!)
+    if (transitionOut === "fade_to_black" || transitionOut === "shadow_fade") {
+      const remain = Math.max(0, endF - frame);
+      if (remain < outFadeFrames) {
+        exitShadowOpacity = interpolate(remain, [0, outFadeFrames], [transitionOut === "shadow_fade" ? 0.96 : 1, 0], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+          easing: Easing.out(Easing.cubic),
+        });
+      }
+    }
+
+    // Global end-of-video shadow transition fade
+    const totalF = Math.max(fps, Math.round((plan?.duration_sec || 18.9) * fps));
+    const endFadeSec = Number(plan?.end_shadow_fade_sec || 0);
+    if (endFadeSec > 0) {
+      const endFadeF = Math.round(endFadeSec * fps);
+      const tailRemain = Math.max(0, totalF - frame);
+      if (tailRemain < endFadeF) {
+        const gFade = interpolate(tailRemain, [0, endFadeF], [0.98, 0], {
+          extrapolateLeft: "clamp",
+          extrapolateRight: "clamp",
+          easing: Easing.out(Easing.cubic),
+        });
+        exitShadowOpacity = Math.max(exitShadowOpacity, gFade);
+      }
+    }
+
+    const sceneBg = active.bg_color || plan?.background_hex || "#000000";
+    const sceneGlow = active.glow_color || plan?.glow_hex || "#0E3E4A";
+    const showGhost = Boolean(active.ghost_echo || isFinalScene);
+    const vigAmt = Number(active.vignette_strength ?? plan?.global_vignette ?? 0.55);
+
     let kbScale = 1;
     let kbTx = 0;
     if (active.motion === "ken_burns_in") kbScale = interpolate(eased, [0, 1], [1.0, 1.09]);
@@ -372,7 +416,7 @@ export const SceneStage: React.FC<{ plan: any }> = ({ plan }) => {
     }
 
     if (layout === "black_title") {
-      visualNode = <AbsoluteFill style={{ backgroundColor: "#000000" }} />;
+      visualNode = <AbsoluteFill style={{ backgroundColor: sceneBg }} />;
     } else if (layout === "split_3_horizontal") {
       const panels: string[] =
         (active.extraPublicUrls || []).length >= 2
@@ -427,13 +471,13 @@ export const SceneStage: React.FC<{ plan: any }> = ({ plan }) => {
       });
       const phoneY = interpolate(phoneIn, [0, 1], [58, 0]);
       visualNode = (
-        <AbsoluteFill style={{ backgroundColor: "#020608", overflow: "hidden" }}>
+        <AbsoluteFill style={{ backgroundColor: sceneBg, overflow: "hidden" }}>
           <AbsoluteFill
             style={{
-              background: `radial-gradient(circle at 15% 85%, ${accent}44 0%, rgba(0,0,0,0) 48%), radial-gradient(circle at 85% 15%, rgba(20,118,140,0.42) 0%, rgba(0,0,0,0) 46%)`,
+              background: `radial-gradient(circle at 15% 85%, ${sceneGlow}88 0%, rgba(0,0,0,0) 48%), radial-gradient(circle at 85% 15%, ${sceneGlow}66 0%, rgba(0,0,0,0) 46%)`,
             }}
           />
-          {isFinalScene && plan?.date_label && (
+          {showGhost && plan?.date_label && (
             <div
               style={{
                 position: "absolute",
@@ -498,6 +542,34 @@ export const SceneStage: React.FC<{ plan: any }> = ({ plan }) => {
         </AbsoluteFill>
       );
     }
+
+    // Per-scene OpenCV-measured radial vignette shadow + transition-out shadow fade
+    const shadowOverlay = (
+      <>
+        {vigAmt > 0.05 && (
+          <AbsoluteFill
+            style={{
+              pointerEvents: "none",
+              background: `radial-gradient(ellipse at center, rgba(0,0,0,0) 42%, rgba(0,0,0,${Math.min(0.88, vigAmt * 0.92).toFixed(2)}) 100%)`,
+            }}
+          />
+        )}
+        {exitShadowOpacity > 0.01 && (
+          <AbsoluteFill
+            style={{
+              pointerEvents: "none",
+              background: `radial-gradient(ellipse at center, rgba(0,0,0,${(exitShadowOpacity * 0.92).toFixed(3)}) 25%, rgba(0,0,0,${exitShadowOpacity.toFixed(3)}) 100%)`,
+            }}
+          />
+        )}
+      </>
+    );
+    transitionOverlay = (
+      <>
+        {transitionOverlay}
+        {shadowOverlay}
+      </>
+    );
   }
 
   return (
