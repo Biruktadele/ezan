@@ -181,11 +181,18 @@ def probe_duration_sec(video_path: Path) -> float:
     return 15.0
 
 
-def build_kdenlive_xml(plan: EditPlan, out_path: Path) -> Path:
-    """Compile a validated EditPlan into a clean multi-track MLT/.kdenlive XML project."""
+def build_kdenlive_xml(plan: EditPlan, out_path: Path, asset_map: Optional[Dict[str, Dict[str, Any]]] = None) -> Path:
+    """Compile a validated EditPlan into a valid multi-track MLT/.kdenlive XML project.
+
+    All <producer> elements are strictly declared BEFORE any <playlist> that
+    references them, and a valid <playlist id='main_bin'> is included so
+    Kdenlive opens cleanly with video, image, overlay, caption, music & SFX tracks.
+    """
+    assets = asset_map or {}
     tpl = TEMPLATES[plan.template_id]
     fps = int(tpl["fps"])
     total_frames = max(fps, int(round(plan.duration_sec * fps)))
+    last_frame = total_frames - 1
 
     mlt = ET.Element("mlt", {
         "LC_NUMERIC": "C",
@@ -207,20 +214,21 @@ def build_kdenlive_xml(plan: EditPlan, out_path: Path) -> Path:
         "colorspace": "709",
     })
 
-    # Producer for primary footage (if provided)
-    src_id = "producer_src"
-    if plan.source_video:
-        p = ET.SubElement(mlt, "producer", {"id": src_id, "in": "0", "out": str(total_frames - 1)})
-        ET.SubElement(p, "property", {"name": "resource"}).text = plan.source_video
-        ET.SubElement(p, "property", {"name": "kdenlive:clipname"}).text = Path(plan.source_video).name
+    # 1. Declare ALL producers first (MLT strict declaration order!)
+    bin_refs: List[str] = []
 
-    # Color background producer (guarantees valid playable timeline even without footage)
-    bg = ET.SubElement(mlt, "producer", {"id": "bg_slate", "in": "0", "out": str(total_frames - 1)})
+    bg = ET.SubElement(mlt, "producer", {"id": "bg_slate", "in": "0", "out": str(last_frame)})
     ET.SubElement(bg, "property", {"name": "resource"}).text = "#06101c"
     ET.SubElement(bg, "property", {"name": "mlt_service"}).text = "color"
 
-    # Main video / image / text-card storyboard playlist
-    playlist_v = ET.SubElement(mlt, "playlist", {"id": "playlist_video_1"})
+    src_id = "producer_src"
+    if plan.source_video and not plan.scenes:
+        p = ET.SubElement(mlt, "producer", {"id": src_id, "in": "0", "out": str(last_frame)})
+        ET.SubElement(p, "property", {"name": "resource"}).text = plan.source_video
+        ET.SubElement(p, "property", {"name": "kdenlive:clipname"}).text = Path(plan.source_video).name
+        bin_refs.append(src_id)
+
+    video_entries: List[Tuple[str, int, int, str]] = []
     if plan.scenes:
         for idx, sc in enumerate(plan.scenes):
             in_f = max(0, int(round(sc.start_sec * fps)))
@@ -228,10 +236,11 @@ def build_kdenlive_xml(plan: EditPlan, out_path: Path) -> Path:
             seg_len = out_f - in_f
             if sc.kind == "video" and sc.source:
                 vp_id = f"scene_vid_{idx}"
-                vp = ET.SubElement(mlt, "producer", {"id": vp_id, "in": "0", "out": str(max(total_frames - 1, out_f))})
+                vp = ET.SubElement(mlt, "producer", {"id": vp_id, "in": "0", "out": str(max(last_frame, out_f))})
                 ET.SubElement(vp, "property", {"name": "resource"}).text = sc.source
                 ET.SubElement(vp, "property", {"name": "kdenlive:clipname"}).text = Path(sc.source).name
-                entry = ET.SubElement(playlist_v, "entry", {"producer": vp_id, "in": str(in_f), "out": str(out_f)})
+                bin_refs.append(vp_id)
+                video_entries.append((vp_id, in_f, out_f, f"{sc.label} [{sc.motion}]".strip()))
             elif sc.kind == "image" and sc.source:
                 ip_id = f"scene_img_{idx}"
                 ip = ET.SubElement(mlt, "producer", {"id": ip_id, "in": "0", "out": str(seg_len)})
@@ -239,40 +248,122 @@ def build_kdenlive_xml(plan: EditPlan, out_path: Path) -> Path:
                 ET.SubElement(ip, "property", {"name": "mlt_service"}).text = "qimage"
                 ET.SubElement(ip, "property", {"name": "length"}).text = str(seg_len + 1)
                 ET.SubElement(ip, "property", {"name": "kdenlive:clipname"}).text = Path(sc.source).name
-                entry = ET.SubElement(playlist_v, "entry", {"producer": ip_id, "in": "0", "out": str(seg_len)})
+                bin_refs.append(ip_id)
+                video_entries.append((ip_id, 0, seg_len, f"{sc.label} [{sc.motion}]".strip()))
             else:
-                entry = ET.SubElement(playlist_v, "entry", {"producer": "bg_slate", "in": "0", "out": str(seg_len)})
-            if sc.label or sc.motion:
-                ET.SubElement(entry, "property", {"name": "kdenlive:comment"}).text = f"{sc.label} [{sc.motion}]".strip()
+                video_entries.append(("bg_slate", 0, seg_len, f"{sc.label} [{sc.motion}]".strip()))
     elif plan.source_video and plan.clips:
         for clip in plan.clips:
             in_f = max(0, int(round(clip.start_sec * fps)))
             out_f = max(in_f + 1, int(round(clip.end_sec * fps)) - 1)
-            entry = ET.SubElement(playlist_v, "entry", {"producer": src_id, "in": str(in_f), "out": str(out_f)})
-            if clip.label:
-                ET.SubElement(entry, "property", {"name": "kdenlive:comment"}).text = clip.label
+            video_entries.append((src_id, in_f, out_f, clip.label))
     elif plan.source_video:
-        ET.SubElement(playlist_v, "entry", {"producer": src_id, "in": "0", "out": str(total_frames - 1)})
+        video_entries.append((src_id, 0, last_frame, ""))
     else:
-        ET.SubElement(playlist_v, "entry", {"producer": "bg_slate", "in": "0", "out": str(total_frames - 1)})
+        video_entries.append(("bg_slate", 0, last_frame, ""))
 
-    # Metadata/marker playlist for captions & plan notes
-    playlist_cap = ET.SubElement(mlt, "playlist", {"id": "playlist_captions"})
+    # Overlay producer
+    overlay_prod_id = ""
+    ov_asset = assets.get(plan.overlay_asset_id) if plan.overlay_asset_id else None
+    if ov_asset and Path(ov_asset["path"]).is_file():
+        overlay_prod_id = "producer_overlay"
+        op = ET.SubElement(mlt, "producer", {"id": overlay_prod_id, "in": "0", "out": str(last_frame)})
+        ET.SubElement(op, "property", {"name": "resource"}).text = ov_asset["path"]
+        ET.SubElement(op, "property", {"name": "mlt_service"}).text = "qimage"
+        ET.SubElement(op, "property", {"name": "length"}).text = str(total_frames)
+        ET.SubElement(op, "property", {"name": "kdenlive:clipname"}).text = ov_asset["name"]
+        bin_refs.append(overlay_prod_id)
+
+    # Caption producers
+    cap_entries: List[Tuple[str, int, int]] = []
     for idx, cap in enumerate(plan.captions):
         c_prod_id = f"cap_{idx}"
         in_f = max(0, int(round(cap.start_sec * fps)))
         out_f = max(in_f + 1, int(round(cap.end_sec * fps)) - 1)
-        cp = ET.SubElement(mlt, "producer", {"id": c_prod_id, "in": "0", "out": str(out_f - in_f)})
+        seg_len = out_f - in_f
+        cp = ET.SubElement(mlt, "producer", {"id": c_prod_id, "in": "0", "out": str(seg_len)})
         ET.SubElement(cp, "property", {"name": "mlt_service"}).text = "qtext"
         ET.SubElement(cp, "property", {"name": "text"}).text = cap.text
         ET.SubElement(cp, "property", {"name": "fgcolour"}).text = "#ffffffff"
         ET.SubElement(cp, "property", {"name": "bgcolour"}).text = "#00000099"
-        ET.SubElement(playlist_cap, "entry", {"producer": c_prod_id, "in": "0", "out": str(out_f - in_f)})
+        cap_entries.append((c_prod_id, in_f, out_f))
 
-    tractor = ET.SubElement(mlt, "tractor", {"id": "maintractor", "in": "0", "out": str(total_frames - 1)})
-    ET.SubElement(tractor, "track", {"producer": "playlist_video_1"})
-    if plan.captions:
-        ET.SubElement(tractor, "track", {"producer": "playlist_captions"})
+    # Music producer
+    music_prod_id = ""
+    mus_asset = assets.get(plan.music_asset_id) if plan.music_asset_id else None
+    if mus_asset and Path(mus_asset["path"]).is_file():
+        music_prod_id = "producer_music"
+        mp = ET.SubElement(mlt, "producer", {"id": music_prod_id, "in": "0", "out": str(last_frame)})
+        ET.SubElement(mp, "property", {"name": "resource"}).text = mus_asset["path"]
+        ET.SubElement(mp, "property", {"name": "kdenlive:clipname"}).text = mus_asset["name"]
+        bin_refs.append(music_prod_id)
+
+    # SFX producers
+    sfx_entries: List[Tuple[str, int, int]] = []
+    for idx, cue in enumerate(plan.sfx_cues):
+        sfx_asset = assets.get(cue.asset_id)
+        if not sfx_asset or not Path(sfx_asset["path"]).is_file():
+            continue
+        sp_id = f"producer_sfx_{idx}"
+        dur_f = max(10, int(round(float(sfx_asset.get("duration_sec") or 0.6) * fps)))
+        sp = ET.SubElement(mlt, "producer", {"id": sp_id, "in": "0", "out": str(dur_f - 1)})
+        ET.SubElement(sp, "property", {"name": "resource"}).text = sfx_asset["path"]
+        ET.SubElement(sp, "property", {"name": "kdenlive:clipname"}).text = sfx_asset["name"]
+        bin_refs.append(sp_id)
+        sfx_entries.append((sp_id, max(0, int(round(cue.at_sec * fps))), dur_f))
+
+    # 2. main_bin playlist (required by Kdenlive <mlt producer="main_bin">)
+    main_bin = ET.SubElement(mlt, "playlist", {"id": "main_bin"})
+    ET.SubElement(main_bin, "property", {"name": "kdenlive:docproperties.ezan_plan_id"}).text = plan.plan_id
+    ET.SubElement(main_bin, "property", {"name": "kdenlive:docproperties.ezan_template"}).text = plan.template_id
+    ET.SubElement(main_bin, "property", {"name": "xml_retain"}).text = "1"
+    for ref in bin_refs:
+        ET.SubElement(main_bin, "entry", {"producer": ref})
+
+    # 3. Video / Overlay / Captions / Music / SFX playlists
+    playlist_v = ET.SubElement(mlt, "playlist", {"id": "playlist_video_1"})
+    for pid, in_f, out_f, comment in video_entries:
+        entry = ET.SubElement(playlist_v, "entry", {"producer": pid, "in": str(in_f), "out": str(out_f)})
+        if comment:
+            ET.SubElement(entry, "property", {"name": "kdenlive:comment"}).text = comment
+
+    tracks: List[str] = ["playlist_video_1"]
+
+    if overlay_prod_id:
+        playlist_ov = ET.SubElement(mlt, "playlist", {"id": "playlist_overlay"})
+        ET.SubElement(playlist_ov, "entry", {"producer": overlay_prod_id, "in": "0", "out": str(last_frame)})
+        tracks.append("playlist_overlay")
+
+    if cap_entries:
+        playlist_cap = ET.SubElement(mlt, "playlist", {"id": "playlist_captions"})
+        cursor = 0
+        for c_id, in_f, out_f in sorted(cap_entries, key=lambda x: x[1]):
+            if in_f > cursor:
+                ET.SubElement(playlist_cap, "blank", {"length": str(in_f - cursor)})
+            seg_len = out_f - in_f
+            ET.SubElement(playlist_cap, "entry", {"producer": c_id, "in": "0", "out": str(seg_len)})
+            cursor = out_f + 1
+        tracks.append("playlist_captions")
+
+    if music_prod_id:
+        playlist_mus = ET.SubElement(mlt, "playlist", {"id": "playlist_music"})
+        ET.SubElement(playlist_mus, "entry", {"producer": music_prod_id, "in": "0", "out": str(last_frame)})
+        tracks.append("playlist_music")
+
+    if sfx_entries:
+        playlist_sfx = ET.SubElement(mlt, "playlist", {"id": "playlist_sfx"})
+        cursor = 0
+        for s_id, at_f, dur_f in sorted(sfx_entries, key=lambda x: x[1]):
+            if at_f > cursor:
+                ET.SubElement(playlist_sfx, "blank", {"length": str(at_f - cursor)})
+            ET.SubElement(playlist_sfx, "entry", {"producer": s_id, "in": "0", "out": str(dur_f - 1)})
+            cursor = at_f + dur_f
+        tracks.append("playlist_sfx")
+
+    # 4. Main tractor assembling all tracks
+    tractor = ET.SubElement(mlt, "tractor", {"id": "maintractor", "in": "0", "out": str(last_frame)})
+    for tr_id in tracks:
+        ET.SubElement(tractor, "track", {"producer": tr_id})
     ET.SubElement(tractor, "property", {"name": "kdenlive:docproperties.ezan_plan_id"}).text = plan.plan_id
     ET.SubElement(tractor, "property", {"name": "kdenlive:docproperties.ezan_template"}).text = plan.template_id
 
@@ -666,7 +757,7 @@ class VideoStudio:
         plan_file.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
 
         if self.remotion_active_plan.parent.is_dir():
-            self.remotion_active_plan.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+            self._write_remotion_bundle(plan)
 
         return (
             f"[SUCCESS] Created Edit Plan '{plan.plan_id}' ({plan.template_id}, {plan.duration_sec}s, mode={resource_mode})\n"
@@ -707,11 +798,62 @@ class VideoStudio:
                 lines.append(f"- [{p.stem}]")
         return "\n".join(lines)
 
+    def _asset_map(self) -> Dict[str, Dict[str, Any]]:
+        return {str(a["id"]): a for a in self._load_manifest() if isinstance(a, dict) and a.get("id")}
+
+    def _write_remotion_bundle(self, plan: EditPlan) -> Path:
+        """Copy active plan's real media/music/SFX/overlay/font into Remotion public/active_media/."""
+        payload = plan.model_dump()
+        media_dir = self.remotion_dir / "public" / "active_media"
+        if media_dir.is_dir():
+            shutil.rmtree(media_dir, ignore_errors=True)
+        media_dir.mkdir(parents=True, exist_ok=True)
+        assets = self._asset_map()
+
+        def _stage(src_str: str, dest_name: str) -> str:
+            p = Path(str(src_str or ""))
+            if not p.is_file():
+                return ""
+            dst = media_dir / dest_name
+            shutil.copy2(p, dst)
+            return f"active_media/{dest_name}"
+
+        # Stage scene images/videos
+        for idx, sc in enumerate(payload.get("scenes") or []):
+            src_str = sc.get("source", "")
+            if sc.get("kind") in ("image", "video") and src_str:
+                ext = Path(src_str).suffix.lower()
+                rel = _stage(src_str, f"scene_{idx}{ext}")
+                sc["publicUrl"] = rel
+
+        # Stage overlay, font, music, and SFX cues
+        media_meta: Dict[str, Any] = {"overlayUrl": "", "fontUrl": "", "musicUrl": "", "sfx": []}
+        if plan.overlay_asset_id in assets:
+            ap = assets[plan.overlay_asset_id]["path"]
+            media_meta["overlayUrl"] = _stage(ap, f"overlay{Path(ap).suffix.lower()}")
+        if plan.font_asset_id in assets:
+            ap = assets[plan.font_asset_id]["path"]
+            media_meta["fontUrl"] = _stage(ap, f"font{Path(ap).suffix.lower()}")
+        if plan.music_asset_id in assets:
+            ap = assets[plan.music_asset_id]["path"]
+            media_meta["musicUrl"] = _stage(ap, f"music{Path(ap).suffix.lower()}")
+        for idx, cue in enumerate(payload.get("sfx_cues") or []):
+            a = assets.get(cue.get("asset_id"))
+            if a:
+                rel = _stage(a["path"], f"sfx_{idx}{Path(a['path']).suffix.lower()}")
+                if rel:
+                    media_meta["sfx"].append({"at_sec": cue["at_sec"], "url": rel})
+
+        payload["media"] = media_meta
+        self.remotion_active_plan.parent.mkdir(parents=True, exist_ok=True)
+        self.remotion_active_plan.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return self.remotion_active_plan
+
     def _build_kdenlive(self, plan_id: str = "") -> str:
         plan = self._load_plan(plan_id)
         out = self.kdenlive_dir / f"{plan.plan_id}.kdenlive"
-        build_kdenlive_xml(plan, out)
-        return f"[SUCCESS] Built live Kdenlive MLT project: {out} (template={plan.template_id}, {len(plan.clips)} clip(s), {len(plan.captions)} caption(s))."
+        build_kdenlive_xml(plan, out, asset_map=self._asset_map())
+        return f"[SUCCESS] Built live Kdenlive MLT project: {out} (template={plan.template_id}, {len(plan.scenes) or len(plan.clips)} scene(s), {len(plan.captions)} caption(s))."
 
     def _open_kdenlive(self, plan_id: str = "") -> str:
         kden = shutil.which("kdenlive")
@@ -719,16 +861,14 @@ class VideoStudio:
             return "[ERROR] Kdenlive is not installed yet. Run: sudo pacman -S kdenlive"
         plan = self._load_plan(plan_id)
         out = self.kdenlive_dir / f"{plan.plan_id}.kdenlive"
-        if not out.is_file():
-            build_kdenlive_xml(plan, out)
+        build_kdenlive_xml(plan, out, asset_map=self._asset_map())
         subprocess.Popen([kden, str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, shell=False)
         return f"[SUCCESS] Launched Kdenlive live with project: {out}"
 
     def _sync_remotion(self, plan_id: str = "") -> str:
         plan = self._load_plan(plan_id)
-        self.remotion_active_plan.parent.mkdir(parents=True, exist_ok=True)
-        self.remotion_active_plan.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
-        return f"[SUCCESS] Synced plan '{plan.plan_id}' to Remotion Studio ({self.remotion_active_plan}) — live preview will hot-reload!"
+        self._write_remotion_bundle(plan)
+        return f"[SUCCESS] Synced plan '{plan.plan_id}' + media assets to Remotion Studio ({self.remotion_active_plan}) — live preview will hot-reload!"
 
     def _open_remotion_studio(self) -> str:
         if not (self.remotion_dir / "node_modules").is_dir():

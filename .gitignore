@@ -56,6 +56,7 @@ data/video_studio/uploads/
 data/video_studio/community_templates/
 video_studio/remotion/node_modules/
 video_studio/remotion/out/
+video_studio/remotion/public/active_media/
 data/*.session
 data/*.session-journal
 *.session
