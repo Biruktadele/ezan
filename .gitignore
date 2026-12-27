@@ -46,6 +46,7 @@ data/instagram_audit.jsonl
 data/tiktok_audit.jsonl
 data/tiktok_tokens.json
 data/reddit_audit.jsonl
+data/claude_audit.jsonl
 data/*.session
 data/*.session-journal
 *.session

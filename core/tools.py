@@ -55,6 +55,7 @@ class JarvisTools:
         self._instagram = None
         self._tiktok = None
         self._reddit = None
+        self._claude = None
 
     @property
     def video_editor(self):
@@ -387,6 +388,32 @@ class JarvisTools:
             nsfw=nsfw,
             spoiler=spoiler,
             limit=limit,
+            confirm=confirm,
+        )
+
+    @property
+    def claude(self):
+        """Lazy-loaded secure ClaudeBridge for Commander -> Claude Code delegation."""
+        if self._claude is None:
+            from core.claude_bridge import ClaudeBridge
+            self._claude = ClaudeBridge(base_dir=self.workspace_dir)
+        return self._claude
+
+    def claude_delegate(
+        self,
+        prompt: str,
+        mode: str = "read",
+        cwd: str = "",
+        model: str = "",
+        timeout: int = 120,
+        confirm: bool = False,
+    ) -> str:
+        return self.claude.delegate(
+            prompt=prompt,
+            mode=mode,
+            cwd=cwd,
+            model=model,
+            timeout=timeout,
             confirm=confirm,
         )
 
@@ -1237,6 +1264,15 @@ class JarvisTools:
                 limit=clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=25),
                 confirm=bool(arguments.get("confirm", False)),
             )
+        elif tool_name == "claude_delegate":
+            return self.claude_delegate(
+                prompt=str(arguments.get("prompt", "") or ""),
+                mode=str(arguments.get("mode", "read") or "read"),
+                cwd=str(arguments.get("cwd", "") or ""),
+                model=str(arguments.get("model", "") or ""),
+                timeout=clamp_int(arguments.get("timeout", 120), default=120, min_val=15, max_val=300),
+                confirm=bool(arguments.get("confirm", False)),
+            )
         elif tool_name == "video_edit":
             extra = arguments.get("extra_paths")
             return self.video_edit(
@@ -1296,6 +1332,7 @@ class JarvisTools:
         "instagram_control",
         "tiktok_control",
         "reddit_control",
+        "claude_delegate",
         "video_edit",
     }
 
@@ -2080,6 +2117,25 @@ AVAILABLE_TOOLS = [
                     "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) for any mutating/outbound/destructive action."}
                 },
                 "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "claude_delegate",
+            "description": "Delegate heavy coding, multi-file refactoring, deep architecture analysis, debugging, or complex writing tasks to local Claude Code CLI (EZAN acts as commander). mode='read' (default) runs safely in read-only plan mode. mode='execute' (allows file edits) REQUIRES confirm=true after explicit user approval.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Clear task brief for Claude Code."},
+                    "mode": {"type": "string", "description": "'read' (default, read-only plan/analysis) or 'execute' (file edits, requires confirm=true)."},
+                    "cwd": {"type": "string", "description": "Optional project directory path (defaults to EZAN workspace)."},
+                    "model": {"type": "string", "description": "Optional Claude model override (e.g. 'sonnet', 'opus')."},
+                    "timeout": {"type": "integer", "description": "Timeout in seconds (15-300, default 120)."},
+                    "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) when mode='execute'."}
+                },
+                "required": ["prompt"]
             }
         }
     }
