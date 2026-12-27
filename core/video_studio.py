@@ -57,7 +57,7 @@ RENDERS_DIR = STUDIO_DATA_DIR / "renders"
 REMOTION_DIR = BASE_DIR / "video_studio" / "remotion"
 REMOTION_ACTIVE_PLAN = REMOTION_DIR / "src" / "active_plan.json"
 
-PLANNER_MODELS = ("gemini-3-flash-preview", "gemini-3.5-flash-lite")
+PLANNER_MODELS = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 _ALLOWED_MEDIA_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".mp3", ".wav", ".m4a", ".png", ".jpg", ".jpeg", ".cube"}
 _SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
