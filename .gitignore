@@ -52,6 +52,7 @@ data/video_studio/plans/
 data/video_studio/renders/
 data/video_studio/kdenlive/
 data/video_studio/assets/files/
+data/video_studio/community_templates/
 video_studio/remotion/node_modules/
 video_studio/remotion/out/
 data/*.session
