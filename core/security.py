@@ -118,6 +118,7 @@ _SENSITIVE_HOME_PATTERNS: List[re.Pattern] = [
     re.compile(r"/.aws/credentials$"),
     re.compile(r"/.netrc$"),
     re.compile(r"/\.env(?:\.(?!example$|sample$|template$)[^/]+)?$"),
+    re.compile(r"\.session(?:-journal)?$", re.IGNORECASE),
 ]
 
 # Secret redaction patterns for scrubbing tool outputs

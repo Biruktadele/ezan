@@ -49,6 +49,12 @@ class JarvisTools:
         self._monitor = None
         self._comms = None
         self._video_editor = None
+        self._telegram = None
+        self._gmail = None
+        self._discord = None
+        self._instagram = None
+        self._tiktok = None
+        self._reddit = None
 
     @property
     def video_editor(self):
@@ -127,6 +133,262 @@ class JarvisTools:
 
     def triage_dms(self, platform: str = "all", limit: int = 10) -> str:
         return self.comms.triage_dms(platform=platform, limit=limit)
+
+    @property
+    def telegram(self):
+        """Lazy-loaded secure TelegramSuite for full personal Telegram session control."""
+        if self._telegram is None:
+            from core.telegram_suite import TelegramSuite
+            self._telegram = TelegramSuite(base_dir=self.workspace_dir)
+        return self._telegram
+
+    def telegram_control(
+        self,
+        action: str,
+        chat: str = "",
+        text: str = "",
+        query: str = "",
+        message_id: Optional[int] = None,
+        target_chat: str = "",
+        file_path: str = "",
+        emoji: str = "",
+        chat_type: str = "all",
+        unread_only: bool = False,
+        archived: bool = False,
+        limit: int = 15,
+        reply_to: Optional[int] = None,
+        schedule_time: str = "",
+        mute_hours: int = 0,
+        revoke: bool = True,
+        notify: bool = False,
+        confirm: bool = False,
+    ) -> str:
+        return self.telegram.execute(
+            action=action,
+            chat=chat,
+            text=text,
+            query=query,
+            message_id=message_id,
+            target_chat=target_chat,
+            file_path=file_path,
+            emoji=emoji,
+            chat_type=chat_type,
+            unread_only=unread_only,
+            archived=archived,
+            limit=limit,
+            reply_to=reply_to,
+            schedule_time=schedule_time,
+            mute_hours=mute_hours,
+            revoke=revoke,
+            notify=notify,
+            confirm=confirm,
+        )
+
+    @property
+    def gmail(self):
+        """Lazy-loaded secure GmailSuite for full IMAP/SMTP Gmail control."""
+        if self._gmail is None:
+            from core.gmail_suite import GmailSuite
+            self._gmail = GmailSuite(base_dir=self.workspace_dir)
+        return self._gmail
+
+    def gmail_control(
+        self,
+        action: str,
+        to: str = "",
+        cc: str = "",
+        bcc: str = "",
+        subject: str = "",
+        body: str = "",
+        uid: str = "",
+        folder: str = "INBOX",
+        target_folder: str = "",
+        query: str = "",
+        unread_only: bool = False,
+        reply_all: bool = False,
+        attachment_name: str = "",
+        attachment_paths: Optional[List[str]] = None,
+        limit: int = 10,
+        confirm: bool = False,
+    ) -> str:
+        return self.gmail.execute(
+            action=action,
+            to=to,
+            cc=cc,
+            bcc=bcc,
+            subject=subject,
+            body=body,
+            uid=uid,
+            folder=folder,
+            target_folder=target_folder,
+            query=query,
+            unread_only=unread_only,
+            reply_all=reply_all,
+            attachment_name=attachment_name,
+            attachment_paths=attachment_paths,
+            limit=limit,
+            confirm=confirm,
+        )
+
+    @property
+    def discord(self):
+        """Lazy-loaded secure DiscordSuite for official Discord Bot API v10 control."""
+        if self._discord is None:
+            from core.discord_suite import DiscordSuite
+            self._discord = DiscordSuite(base_dir=self.workspace_dir)
+        return self._discord
+
+    def discord_control(
+        self,
+        action: str,
+        guild_id: str = "",
+        channel_id: str = "",
+        message_id: str = "",
+        user_id: str = "",
+        text: str = "",
+        title: str = "",
+        embed_description: str = "",
+        file_path: str = "",
+        emoji: str = "",
+        limit: int = 15,
+        reply_to: str = "",
+        confirm: bool = False,
+    ) -> str:
+        return self.discord.execute(
+            action=action,
+            guild_id=guild_id,
+            channel_id=channel_id,
+            message_id=message_id,
+            user_id=user_id,
+            text=text,
+            title=title,
+            embed_description=embed_description,
+            file_path=file_path,
+            emoji=emoji,
+            limit=limit,
+            reply_to=reply_to,
+            confirm=confirm,
+        )
+
+    @property
+    def instagram(self):
+        """Lazy-loaded secure InstagramSuite for official Meta Instagram Graph API v21.0."""
+        if self._instagram is None:
+            from core.instagram_suite import InstagramSuite
+            self._instagram = InstagramSuite()
+        return self._instagram
+
+    def instagram_control(
+        self,
+        action: str,
+        recipient_id: str = "",
+        media_id: str = "",
+        comment_id: str = "",
+        text: str = "",
+        caption: str = "",
+        image_url: str = "",
+        video_url: str = "",
+        carousel_urls: Optional[List[str]] = None,
+        limit: int = 10,
+        confirm: bool = False,
+    ) -> str:
+        return self.instagram.execute(
+            action=action,
+            recipient_id=recipient_id,
+            media_id=media_id,
+            comment_id=comment_id,
+            text=text,
+            caption=caption,
+            image_url=image_url,
+            video_url=video_url,
+            carousel_urls=carousel_urls,
+            limit=limit,
+            confirm=confirm,
+        )
+
+    @property
+    def tiktok(self):
+        """Lazy-loaded secure TikTokSuite for official TikTok Open API v2."""
+        if self._tiktok is None:
+            from core.tiktok_suite import TikTokSuite
+            self._tiktok = TikTokSuite(base_dir=self.workspace_dir)
+        return self._tiktok
+
+    def tiktok_control(
+        self,
+        action: str,
+        title: str = "",
+        file_path: str = "",
+        video_url: str = "",
+        privacy_level: str = "SELF_ONLY",
+        publish_id: str = "",
+        disable_comment: bool = False,
+        disable_duet: bool = False,
+        disable_stitch: bool = False,
+        limit: int = 10,
+        confirm: bool = False,
+    ) -> str:
+        return self.tiktok.execute(
+            action=action,
+            title=title,
+            file_path=file_path,
+            video_url=video_url,
+            privacy_level=privacy_level,
+            publish_id=publish_id,
+            disable_comment=disable_comment,
+            disable_duet=disable_duet,
+            disable_stitch=disable_stitch,
+            limit=limit,
+            confirm=confirm,
+        )
+
+    @property
+    def reddit(self):
+        """Lazy-loaded secure RedditSuite for official Reddit OAuth2 REST API."""
+        if self._reddit is None:
+            from core.reddit_suite import RedditSuite
+            self._reddit = RedditSuite()
+        return self._reddit
+
+    def reddit_control(
+        self,
+        action: str,
+        subreddit: str = "",
+        title: str = "",
+        text: str = "",
+        url: str = "",
+        thing_id: str = "",
+        to_user: str = "",
+        subject: str = "",
+        query: str = "",
+        sort: str = "hot",
+        inbox_filter: str = "unread",
+        direction: int = 1,
+        flair_id: str = "",
+        nsfw: bool = False,
+        spoiler: bool = False,
+        limit: int = 10,
+        confirm: bool = False,
+    ) -> str:
+        return self.reddit.execute(
+            action=action,
+            subreddit=subreddit,
+            title=title,
+            text=text,
+            url=url,
+            thing_id=thing_id,
+            to_user=to_user,
+            subject=subject,
+            query=query,
+            sort=sort,
+            inbox_filter=inbox_filter,
+            direction=direction,
+            flair_id=flair_id,
+            nsfw=nsfw,
+            spoiler=spoiler,
+            limit=limit,
+            confirm=confirm,
+        )
 
     @property
     def vault(self):
@@ -867,6 +1129,114 @@ class JarvisTools:
                 platform=arguments.get("platform", "all"),
                 limit=clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=30),
             )
+        elif tool_name == "telegram_control":
+            raw_mid = arguments.get("message_id")
+            raw_rto = arguments.get("reply_to")
+            return self.telegram_control(
+                action=arguments.get("action", "list_chats"),
+                chat=str(arguments.get("chat", "") or ""),
+                text=str(arguments.get("text", "") or ""),
+                query=str(arguments.get("query", "") or ""),
+                message_id=int(raw_mid) if raw_mid not in (None, "") else None,
+                target_chat=str(arguments.get("target_chat", "") or ""),
+                file_path=str(arguments.get("file_path", "") or ""),
+                emoji=str(arguments.get("emoji", "") or ""),
+                chat_type=str(arguments.get("chat_type", "all") or "all"),
+                unread_only=bool(arguments.get("unread_only", False)),
+                archived=bool(arguments.get("archived", False)),
+                limit=clamp_int(arguments.get("limit", 15), default=15, min_val=1, max_val=50),
+                reply_to=int(raw_rto) if raw_rto not in (None, "") else None,
+                schedule_time=str(arguments.get("schedule_time", "") or ""),
+                mute_hours=clamp_int(arguments.get("mute_hours", 0), default=0, min_val=0, max_val=8760),
+                revoke=bool(arguments.get("revoke", True)),
+                notify=bool(arguments.get("notify", False)),
+                confirm=bool(arguments.get("confirm", False)),
+            )
+        elif tool_name == "gmail_control":
+            atts = arguments.get("attachment_paths")
+            return self.gmail_control(
+                action=arguments.get("action", "triage"),
+                to=str(arguments.get("to", "") or ""),
+                cc=str(arguments.get("cc", "") or ""),
+                bcc=str(arguments.get("bcc", "") or ""),
+                subject=str(arguments.get("subject", "") or ""),
+                body=str(arguments.get("body", "") or ""),
+                uid=str(arguments.get("uid", "") or ""),
+                folder=str(arguments.get("folder", "INBOX") or "INBOX"),
+                target_folder=str(arguments.get("target_folder", "") or ""),
+                query=str(arguments.get("query", "") or ""),
+                unread_only=bool(arguments.get("unread_only", False)),
+                reply_all=bool(arguments.get("reply_all", False)),
+                attachment_name=str(arguments.get("attachment_name", "") or ""),
+                attachment_paths=atts if isinstance(atts, list) else None,
+                limit=clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=30),
+                confirm=bool(arguments.get("confirm", False)),
+            )
+        elif tool_name == "discord_control":
+            return self.discord_control(
+                action=arguments.get("action", "whoami"),
+                guild_id=str(arguments.get("guild_id", "") or ""),
+                channel_id=str(arguments.get("channel_id", "") or ""),
+                message_id=str(arguments.get("message_id", "") or ""),
+                user_id=str(arguments.get("user_id", "") or ""),
+                text=str(arguments.get("text", "") or ""),
+                title=str(arguments.get("title", "") or ""),
+                embed_description=str(arguments.get("embed_description", "") or ""),
+                file_path=str(arguments.get("file_path", "") or ""),
+                emoji=str(arguments.get("emoji", "") or ""),
+                limit=clamp_int(arguments.get("limit", 15), default=15, min_val=1, max_val=50),
+                reply_to=str(arguments.get("reply_to", "") or ""),
+                confirm=bool(arguments.get("confirm", False)),
+            )
+        elif tool_name == "instagram_control":
+            urls = arguments.get("carousel_urls")
+            return self.instagram_control(
+                action=arguments.get("action", "whoami"),
+                recipient_id=str(arguments.get("recipient_id", "") or ""),
+                media_id=str(arguments.get("media_id", "") or ""),
+                comment_id=str(arguments.get("comment_id", "") or ""),
+                text=str(arguments.get("text", "") or ""),
+                caption=str(arguments.get("caption", "") or ""),
+                image_url=str(arguments.get("image_url", "") or ""),
+                video_url=str(arguments.get("video_url", "") or ""),
+                carousel_urls=urls if isinstance(urls, list) else None,
+                limit=clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=25),
+                confirm=bool(arguments.get("confirm", False)),
+            )
+        elif tool_name == "tiktok_control":
+            return self.tiktok_control(
+                action=arguments.get("action", "whoami"),
+                title=str(arguments.get("title", "") or ""),
+                file_path=str(arguments.get("file_path", "") or ""),
+                video_url=str(arguments.get("video_url", "") or ""),
+                privacy_level=str(arguments.get("privacy_level", "SELF_ONLY") or "SELF_ONLY"),
+                publish_id=str(arguments.get("publish_id", "") or ""),
+                disable_comment=bool(arguments.get("disable_comment", False)),
+                disable_duet=bool(arguments.get("disable_duet", False)),
+                disable_stitch=bool(arguments.get("disable_stitch", False)),
+                limit=clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=20),
+                confirm=bool(arguments.get("confirm", False)),
+            )
+        elif tool_name == "reddit_control":
+            return self.reddit_control(
+                action=arguments.get("action", "whoami"),
+                subreddit=str(arguments.get("subreddit", "") or ""),
+                title=str(arguments.get("title", "") or ""),
+                text=str(arguments.get("text", "") or ""),
+                url=str(arguments.get("url", "") or ""),
+                thing_id=str(arguments.get("thing_id", "") or ""),
+                to_user=str(arguments.get("to_user", "") or ""),
+                subject=str(arguments.get("subject", "") or ""),
+                query=str(arguments.get("query", "") or ""),
+                sort=str(arguments.get("sort", "hot") or "hot"),
+                inbox_filter=str(arguments.get("inbox_filter", "unread") or "unread"),
+                direction=clamp_int(arguments.get("direction", 1), default=1, min_val=-1, max_val=1),
+                flair_id=str(arguments.get("flair_id", "") or ""),
+                nsfw=bool(arguments.get("nsfw", False)),
+                spoiler=bool(arguments.get("spoiler", False)),
+                limit=clamp_int(arguments.get("limit", 10), default=10, min_val=1, max_val=25),
+                confirm=bool(arguments.get("confirm", False)),
+            )
         elif tool_name == "video_edit":
             extra = arguments.get("extra_paths")
             return self.video_edit(
@@ -920,6 +1290,12 @@ class JarvisTools:
         "draft_message",
         "manage_drafts",
         "triage_dms",
+        "telegram_control",
+        "gmail_control",
+        "discord_control",
+        "instagram_control",
+        "tiktok_control",
+        "reddit_control",
         "video_edit",
     }
 
@@ -1540,6 +1916,170 @@ AVAILABLE_TOOLS = [
                     "burn_in": {"type": "boolean", "description": "Burn generated SRT captions onto video (default true)."}
                 },
                 "required": ["action", "input_path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "telegram_control",
+            "description": "Control Biruk's personal Telegram account securely (MTProto session). Read actions execute immediately: whoami, list_chats, read_history, search_messages, search_chats, chat_info, list_members, list_scheduled, download_media. Mutating/outbound actions REQUIRE confirm=true after user approval: send, send_media, post, edit, delete, forward, react, mark_read, pin, unpin, archive, unarchive, mute, unmute, schedule, join_chat, leave_chat. Blocks leaking .env/.session/key files.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "Telegram action name (see tool description)."},
+                    "chat": {"type": "string", "description": "Target chat ('me', '@username', or numeric ID e.g. '-100...')."},
+                    "text": {"type": "string", "description": "Message text, caption, or edited content (max 4096 chars)."},
+                    "query": {"type": "string", "description": "Search query for search_messages or search_chats."},
+                    "message_id": {"type": "integer", "description": "Message ID for edit, delete, forward, react, pin, unpin, or download_media."},
+                    "target_chat": {"type": "string", "description": "Destination chat for forward."},
+                    "file_path": {"type": "string", "description": "Local media/file path for send_media, post, or schedule (max 50 MB; sensitive files blocked)."},
+                    "emoji": {"type": "string", "description": "Reaction emoji for react (empty clears reaction)."},
+                    "chat_type": {"type": "string", "description": "Filter for list_chats: 'all', 'user', 'group', 'channel', or 'bot'."},
+                    "unread_only": {"type": "boolean", "description": "Only return unread chats for list_chats."},
+                    "archived": {"type": "boolean", "description": "List archived chats when true."},
+                    "limit": {"type": "integer", "description": "Max results (1-50, default 15)."},
+                    "reply_to": {"type": "integer", "description": "Optional message ID to reply to."},
+                    "schedule_time": {"type": "string", "description": "Future time for schedule: '+10m', '+2h', '+1d', or ISO 8601."},
+                    "mute_hours": {"type": "integer", "description": "Hours to mute (0 = indefinite)."},
+                    "revoke": {"type": "boolean", "description": "Delete for everyone when true (default true)."},
+                    "notify": {"type": "boolean", "description": "Notify members when pinning (default false)."},
+                    "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) for any mutating/outbound/destructive action."}
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gmail_control",
+            "description": "Control Biruk's Gmail account securely (IMAP/SMTP App Password). Read actions execute immediately: whoami, list_folders, triage, search, read, download_attachment. Mutating/outbound actions REQUIRE confirm=true after user approval: send, reply (threaded), forward, mark_read, mark_unread, star, unstar, archive, move, trash. Blocks attaching .env/.session/key files and CRLF header injection.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "Gmail action name (see tool description)."},
+                    "to": {"type": "string", "description": "Recipient email(s), comma-separated."},
+                    "cc": {"type": "string", "description": "Optional CC email(s), comma-separated."},
+                    "bcc": {"type": "string", "description": "Optional BCC email(s), comma-separated."},
+                    "subject": {"type": "string", "description": "Email subject line."},
+                    "body": {"type": "string", "description": "Email body or forward note."},
+                    "uid": {"type": "string", "description": "Numeric email UID from triage/search."},
+                    "folder": {"type": "string", "description": "IMAP folder/label (default 'INBOX')."},
+                    "target_folder": {"type": "string", "description": "Destination folder/label for move."},
+                    "query": {"type": "string", "description": "Search text query."},
+                    "unread_only": {"type": "boolean", "description": "Filter unread emails only."},
+                    "reply_all": {"type": "boolean", "description": "Include CC recipients on reply."},
+                    "attachment_name": {"type": "string", "description": "Optional attachment filename substring for download_attachment."},
+                    "attachment_paths": {"type": "array", "items": {"type": "string"}, "description": "Local file paths to attach (max 25 MB each; sensitive files blocked)."},
+                    "limit": {"type": "integer", "description": "Max emails to return (1-30, default 10)."},
+                    "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) for any mutating/outbound/destructive action."}
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "discord_control",
+            "description": "Control Biruk's Discord bot securely (official REST API v10). Read actions execute immediately: whoami (includes invite URL), list_guilds, list_channels, read_messages, get_message, list_threads, list_members. Mutating/outbound actions REQUIRE confirm=true after user approval: send, send_file, post_webhook, edit, delete, react, pin, unpin, create_thread, send_dm. Blocks uploading .env/.session/key files.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "Discord action name (see tool description)."},
+                    "guild_id": {"type": "string", "description": "Numeric Discord server (guild) ID."},
+                    "channel_id": {"type": "string", "description": "Numeric Discord channel ID."},
+                    "message_id": {"type": "string", "description": "Numeric Discord message ID."},
+                    "user_id": {"type": "string", "description": "Numeric Discord user ID (for send_dm)."},
+                    "text": {"type": "string", "description": "Message text or caption (max 2000 chars)."},
+                    "title": {"type": "string", "description": "Optional embed title or thread name."},
+                    "embed_description": {"type": "string", "description": "Optional embed description."},
+                    "file_path": {"type": "string", "description": "Local file path for send_file (max 10 MB; sensitive files blocked)."},
+                    "emoji": {"type": "string", "description": "Reaction emoji for react."},
+                    "limit": {"type": "integer", "description": "Max items to return (1-50, default 15)."},
+                    "reply_to": {"type": "string", "description": "Optional message ID to reply to."},
+                    "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) for any mutating/outbound/destructive action."}
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "instagram_control",
+            "description": "Control Biruk's Instagram Business/Creator account securely (official Meta Graph API v21.0). Read actions execute immediately: whoami, list_dms, list_posts, list_comments. Mutating/outbound actions REQUIRE confirm=true after user approval: send_dm, publish_photo, publish_reel, publish_carousel, reply_comment, delete_comment. Media URLs must be public HTTPS.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "Instagram action name (see tool description)."},
+                    "recipient_id": {"type": "string", "description": "Numeric Instagram-scoped user ID (IGSID) for send_dm."},
+                    "media_id": {"type": "string", "description": "Numeric Instagram media ID for list_comments."},
+                    "comment_id": {"type": "string", "description": "Numeric Instagram comment ID for reply_comment/delete_comment."},
+                    "text": {"type": "string", "description": "DM or comment reply text."},
+                    "caption": {"type": "string", "description": "Post/Reel/Carousel caption (max 2200 chars)."},
+                    "image_url": {"type": "string", "description": "Public HTTPS image URL for publish_photo."},
+                    "video_url": {"type": "string", "description": "Public HTTPS video URL for publish_reel."},
+                    "carousel_urls": {"type": "array", "items": {"type": "string"}, "description": "2-10 public HTTPS image/video URLs for publish_carousel."},
+                    "limit": {"type": "integer", "description": "Max items to return (1-25, default 10)."},
+                    "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) for any mutating/outbound/destructive action."}
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tiktok_control",
+            "description": "Control Biruk's TikTok account securely (official Open API v2 OAuth). Read actions execute immediately: whoami, list_videos, post_status. Upload/publish actions REQUIRE confirm=true after user approval: upload_draft (Inbox draft, works pre-audit), publish_video (Direct Post, defaults to SELF_ONLY).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "TikTok action name (see tool description)."},
+                    "title": {"type": "string", "description": "Video caption/title (max 2200 chars)."},
+                    "file_path": {"type": "string", "description": "Local video path (.mp4/.mov/.webm, max 250 MB)."},
+                    "video_url": {"type": "string", "description": "Public HTTPS video URL (alternative to file_path)."},
+                    "privacy_level": {"type": "string", "description": "'SELF_ONLY' (default), 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', or 'PUBLIC_TO_EVERYONE'."},
+                    "publish_id": {"type": "string", "description": "Publish ID returned by upload_draft/publish_video for post_status."},
+                    "disable_comment": {"type": "boolean", "description": "Disable comments on Direct Post."},
+                    "disable_duet": {"type": "boolean", "description": "Disable duets on Direct Post."},
+                    "disable_stitch": {"type": "boolean", "description": "Disable stitches on Direct Post."},
+                    "limit": {"type": "integer", "description": "Max videos to return (1-20, default 10)."},
+                    "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) for upload_draft or publish_video."}
+                },
+                "required": ["action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "reddit_control",
+            "description": "Control Biruk's Reddit account securely (official OAuth2 API). Read actions execute immediately: whoami, list_inbox, list_subreddit, get_post, search, my_posts. Mutating/outbound actions REQUIRE confirm=true after user approval: post_text, post_link, comment, send_dm, reply_dm, edit, delete, vote, mark_read.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "Reddit action name (see tool description)."},
+                    "subreddit": {"type": "string", "description": "Subreddit name without r/ (e.g. 'Python')."},
+                    "title": {"type": "string", "description": "Post title (max 300 chars)."},
+                    "text": {"type": "string", "description": "Post body, comment, or DM text."},
+                    "url": {"type": "string", "description": "Public HTTPS URL for post_link."},
+                    "thing_id": {"type": "string", "description": "Reddit fullname e.g. 't3_abc123' (post), 't1_xyz' (comment), 't4_msg' (DM)."},
+                    "to_user": {"type": "string", "description": "Recipient username (without u/) for send_dm."},
+                    "subject": {"type": "string", "description": "DM subject line for send_dm."},
+                    "query": {"type": "string", "description": "Search query for search."},
+                    "sort": {"type": "string", "description": "'hot', 'new', 'top', or 'rising'."},
+                    "inbox_filter": {"type": "string", "description": "'unread', 'all', 'messages', or 'comments'."},
+                    "direction": {"type": "integer", "description": "Vote direction: 1 (up), 0 (clear), -1 (down)."},
+                    "flair_id": {"type": "string", "description": "Optional flair ID when posting."},
+                    "nsfw": {"type": "boolean", "description": "Mark post NSFW."},
+                    "spoiler": {"type": "boolean", "description": "Mark post spoiler."},
+                    "limit": {"type": "integer", "description": "Max results (1-25, default 10)."},
+                    "confirm": {"type": "boolean", "description": "Must be true (after explicit user approval) for any mutating/outbound/destructive action."}
+                },
+                "required": ["action"]
             }
         }
     }

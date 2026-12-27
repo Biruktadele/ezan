@@ -37,6 +37,15 @@ data/faces/
 data/snapshots/
 data/schedules.json
 data/comms_drafts.json
+data/telegram_audit.jsonl
+data/telegram_downloads/
+data/gmail_audit.jsonl
+data/gmail_downloads/
+data/discord_audit.jsonl
+data/instagram_audit.jsonl
+data/tiktok_audit.jsonl
+data/tiktok_tokens.json
+data/reddit_audit.jsonl
 data/*.session
 data/*.session-journal
 *.session

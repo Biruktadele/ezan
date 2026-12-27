@@ -49,7 +49,16 @@ class TestCommsModule(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = CommsDraftStore(Path(tmp) / "drafts.json")
             fake_email = MagicMock(spec=EmailClient)
-            mgr = CommsManager(email_client=fake_email, draft_store=store)
+            no_tg_user = MagicMock(spec=TelegramUserClient, configured=False)
+            no_tg_bot = MagicMock(spec=TelegramClient, configured=False)
+            no_ig = MagicMock(spec=InstagramClient, configured=False)
+            mgr = CommsManager(
+                email_client=fake_email,
+                draft_store=store,
+                telegram_user_client=no_tg_user,
+                telegram_client=no_tg_bot,
+                instagram_client=no_ig,
+            )
 
             # CRLF subject rejected
             err = mgr.draft_message("email", "alice@example.com", "Hi", subject="Bad\r\nInject")
@@ -186,7 +195,8 @@ class TestCommsModule(unittest.TestCase):
             ig_mock = MagicMock(spec=InstagramClient, configured=True)
             tg_mock.list_messages.return_value = [{"platform": "telegram", "id": "12", "chat_id": "123", "from": "@biruk", "text": "ping", "date": "1"}]
             ig_mock.list_messages.return_value = [{"platform": "instagram", "id": "m1", "chat_id": "user_77", "from": "@alex", "text": "Hey?", "date": "1"}]
-            mgr = CommsManager(draft_store=store, telegram_client=tg_mock, instagram_client=ig_mock)
+            no_tg_user = MagicMock(spec=TelegramUserClient, configured=False)
+            mgr = CommsManager(draft_store=store, telegram_client=tg_mock, instagram_client=ig_mock, telegram_user_client=no_tg_user)
 
             triage = mgr.triage_dms(platform="all")
             self.assertIn("[TELEGRAM]", triage)
@@ -242,6 +252,7 @@ class TestCommsModule(unittest.TestCase):
             tools._comms = CommsManager(
                 email_client=fake_email,
                 draft_store=CommsDraftStore(Path(tmp) / "d.json"),
+                telegram_user_client=MagicMock(spec=TelegramUserClient, configured=False),
                 telegram_client=TelegramClient(bot_token=""),
                 instagram_client=InstagramClient(access_token="", ig_user_id=""),
             )
