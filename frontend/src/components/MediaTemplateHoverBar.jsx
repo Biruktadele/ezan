@@ -48,6 +48,7 @@ const TEMPLATE_META = {
 export default function MediaTemplateHoverBar({
   items = [],
   recommendedIds = ["viral_reel", "promo_card", "tech_explainer"],
+  userGoal = "",
   onRemoveItem,
   onClearAll,
   onPlanCreated,
@@ -89,7 +90,10 @@ export default function MediaTemplateHoverBar({
         body: JSON.stringify({
           paths,
           templateId: tpl.id,
-          goal: `Create a polished ${tpl.name} (${tpl.ratio}) using the best music, SFX, font, LUT, and overlay from our asset library.`,
+          goal:
+            (userGoal && userGoal.trim())
+              ? `${userGoal.trim()} (Template: ${tpl.name} ${tpl.ratio}; use the best music, SFX, font, LUT, and overlay from our asset library.)`
+              : `Create a polished ${tpl.name} (${tpl.ratio}) using the best music, SFX, font, LUT, and overlay from our asset library.`,
         }),
       });
       const data = await res.json();

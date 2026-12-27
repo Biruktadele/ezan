@@ -636,7 +636,7 @@ export default function App() {
           role: "assistant",
           text: askText,
           status: "completed",
-          ts: Date.now(),
+          timestamp: Date.now(),
         },
       ]);
       if (voiceOnRef.current) {
@@ -707,10 +707,21 @@ export default function App() {
     }
 
     const now = Date.now();
+    const attached = attachedMedia;
+    const displayText =
+      attached.length > 0
+        ? `${clean}\n\n*Attached: ${attached.map((a) => a.name).join(", ")}*`
+        : clean;
+    const apiContent =
+      attached.length > 0
+        ? `${clean}\n\n[ATTACHED MEDIA FILES — pass primary as input_path and remaining as extra_paths to video_studio/video_edit, or use with telegram_control/gmail_control/discord_control as requested]\n` +
+          attached.map((a, idx) => `- ${idx === 0 ? "primary" : "extra"} (${a.kind}): ${a.path}`).join("\n")
+        : clean;
+
     const userMsg = {
       id: `u_${now}`,
       role: "user",
-      text: clean,
+      text: displayText,
       timestamp: now,
       status: "completed",
     };
@@ -721,7 +732,7 @@ export default function App() {
       text: "",
       timestamp: now + 1,
       status: "sending",
-      promptText: clean,
+      promptText: apiContent,
       model:
         telemetry?.ai?.activeModel && telemetry.ai.activeModel !== "N/A"
           ? telemetry.ai.activeModel
@@ -732,7 +743,7 @@ export default function App() {
       ...messages
         .filter((m) => m.status !== "failed" && m.status !== "cancelled" && m.text)
         .map((m) => ({ role: m.role, content: m.text })),
-      { role: "user", content: clean },
+      { role: "user", content: apiContent },
     ];
 
     setConsoleOpen(true);
@@ -1314,6 +1325,7 @@ export default function App() {
               <MediaTemplateHoverBar
                 items={attachedMedia}
                 recommendedIds={mediaRecs}
+                userGoal={prompt}
                 onRemoveItem={(p) => setAttachedMedia((prev) => prev.filter((i) => i.path !== p))}
                 onClearAll={() => setAttachedMedia([])}
                 onPlanCreated={(summary) => {
@@ -1325,7 +1337,7 @@ export default function App() {
                       role: "assistant",
                       text: summary,
                       status: "completed",
-                      ts: Date.now(),
+                      timestamp: Date.now(),
                     },
                   ]);
                   triggerGesture("Thumbs_Up");
