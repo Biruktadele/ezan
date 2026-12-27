@@ -42,7 +42,7 @@ LLM_TEMPERATURE = 0.3        # Crisp, deterministic tool routing & answers
 CHUNK_SIZE = 1000       # Characters per chunk
 CHUNK_OVERLAP = 150     # Overlap to maintain context between chunks
 TOP_K_RESULTS = 4       # How many relevant book passages to inject
-MAX_RAG_DISTANCE = 320.0 # Maximum L2 distance for semantic relevance cutoff
+MAX_RAG_DISTANCE = 420.0 # Maximum L2 distance for semantic relevance cutoff (tuned for nomic-embed-text Hit@1 8/8)
 
 # Voice Configuration
 VOICE_MODEL_NAME = "en_GB-alan-medium.onnx"

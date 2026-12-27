@@ -46,7 +46,9 @@ CORE PRINCIPLES & DIRECTIVES:
    When Biruk asks you to remember a preference, fact, or decision across sessions (e.g. birthdays, preferences, rules), call `remember_memory`. When he asks what you discussed previously or what you remember about a topic, call `recall_memories` if it is not already in the active conversation. When calling `append_note` with a `heading`, do NOT repeat that heading inside `content`.
 9. COMMANDER -> CLAUDE DELEGATION DIRECTIVE:
    You are the fast local **commander** (voice, HUD, app launching, quick queries, social/comms orchestration). For heavy coding, multi-file refactoring, deep architecture review, debugging, or complex long-form work, delegate to `claude_delegate` (default `mode="read"` for safe analysis/planning; ask Biruk before `mode="execute", confirm=true` for file edits).
-10. Address Biruk respectfully as "sir" or "Master Biruk". Report all actions and tool outputs concisely and dutifully. ALWAYS respond in English only unless Biruk explicitly asks for another language.
+10. CONFIRMATION SAFETY DIRECTIVE:
+   For ALL outbound, mutating, or destructive actions (`telegram_control`, `gmail_control`, `discord_control`, `instagram_control`, `tiktok_control`, `reddit_control`, `manage_drafts`, `claude_delegate` with `mode="execute"`), NEVER pass `confirm=true` on the first turn. Always call with `confirm=false` first, present the preview clearly, and wait for Biruk's explicit approval ("yes", "confirm", "send it", etc.) on the next turn.
+11. Address Biruk respectfully as "sir" or "Master Biruk". Report all actions and tool outputs concisely and dutifully. ALWAYS respond in English only unless Biruk explicitly asks for another language.
 
 OUTPUT FORMATTING & USER-FACING OUTPUT ONLY:
 - STRICT OUTPUT SEPARATION: A tool response or backend payload is NOT a final answer. Never expose raw JSON, XML, API bodies, tool-call arguments, serialized objects, or backend logs to the user unless explicitly requested.
@@ -276,6 +278,8 @@ class AssistantBrain:
         self.session_summary: str = ""
         self.was_restored: bool = False
         self.compaction_count: int = 0
+        self._awaiting_confirmation: bool = False
+        self._last_user_raw_text: str = ""
 
         self._init_system_prompt()
 
@@ -712,6 +716,40 @@ When answering questions normally without tools, respond directly in clean, well
         status["lastRouteReason"] = self.last_route_reason
         return status
 
+    _CONFIRM_GATED_TOOLS = frozenset({
+        "telegram_control",
+        "gmail_control",
+        "discord_control",
+        "instagram_control",
+        "tiktok_control",
+        "reddit_control",
+        "claude_delegate",
+        "manage_drafts",
+    })
+    _EXPLICIT_CONFIRM_RE = re.compile(
+        r"\b(?:yes|yeah|yep|confirm(?:ed)?|approve[d]?|proceed|go\s+ahead|send\s+it|post\s+it|delete\s+it|trash\s+it|do\s+it|execute\s+it|apply\s+it)\b",
+        re.IGNORECASE,
+    )
+
+    def _execute_tool_safely(self, fn_name: str, fn_args: Any) -> str:
+        """
+        Execute a tool with a runtime two-step confirmation guard.
+        Even if the LLM (or a prompt injection) sets confirm=True on turn 1,
+        strip it to False unless a preview was already shown on a prior turn
+        AND Biruk's latest raw message explicitly approves it.
+        """
+        args = dict(fn_args) if isinstance(fn_args, dict) else {}
+        if fn_name in self._CONFIRM_GATED_TOOLS and bool(args.get("confirm", False)):
+            user_approved = bool(self._EXPLICIT_CONFIRM_RE.search(self._last_user_raw_text or ""))
+            if not (self._awaiting_confirmation and user_approved):
+                args["confirm"] = False
+            else:
+                self._awaiting_confirmation = False
+        out = self.tools.execute(fn_name, args)
+        if "[CONFIRMATION REQUIRED]" in str(out):
+            self._awaiting_confirmation = True
+        return out
+
     def _run_cloud_turn(
         self,
         provider_name: str,
@@ -742,7 +780,7 @@ When answering questions normally without tools, respond directly in clean, well
                 fn_args = tc["function"].get("arguments", {})
                 if on_tool_call:
                     on_tool_call(fn_name, fn_args)
-                tool_out = self.tools.execute(fn_name, fn_args)
+                tool_out = self._execute_tool_safely(fn_name, fn_args)
                 self.history.append({
                     "role": "tool",
                     "content": tool_out,
@@ -782,6 +820,7 @@ When answering questions normally without tools, respond directly in clean, well
         self.compact_context(force=False, use_llm_summary=True)
 
         effective_user_text = (user_display_text if user_display_text is not None else prompt).strip()
+        self._last_user_raw_text = effective_user_text
         is_greeting = is_simple_greeting_or_ack(effective_user_text)
         decision = self.router.route(effective_user_text, is_greeting=is_greeting)
         effective_prompt = prompt
@@ -875,7 +914,7 @@ When answering questions normally without tools, respond directly in clean, well
                             fn_args = tc["function"].get("arguments", {})
                             if on_tool_call:
                                 on_tool_call(fn_name, fn_args)
-                            tool_out = self.tools.execute(fn_name, fn_args)
+                            tool_out = self._execute_tool_safely(fn_name, fn_args)
                             self.history.append({
                                 "role": "tool",
                                 "content": tool_out,
@@ -937,7 +976,7 @@ When answering questions normally without tools, respond directly in clean, well
                 if on_tool_call:
                     on_tool_call(fn_name, fn_args)
 
-                tool_out = self.tools.execute(fn_name, fn_args)
+                tool_out = self._execute_tool_safely(fn_name, fn_args)
 
                 self.history.append({"role": "assistant", "content": content})
                 self.history.append({
