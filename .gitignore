@@ -60,6 +60,10 @@ video_studio/remotion/out/
 video_studio/remotion/public/active_media/
 video_studio/remotion/public/trailer_hype/
 data/video_studio/style_templates/
+data/video_studio/components/
+data/video_studio/cutouts/
+data/video_studio/generated_clips/
+data/video_studio/assets/manifest.json
 data/*.session
 data/*.session-journal
 *.session

@@ -2217,7 +2217,7 @@ AVAILABLE_TOOLS = [
         "type": "function",
         "function": {
             "name": "video_studio",
-            "description": "Hybrid AI Video Studio (FFmpeg + OpenCV 30fps frame-exact analysis + Gemini native MP4 Style Cloning + original soundtrack extract/silent edit/FFmpeg merge + live Kdenlive + live Remotion Studio + inline MP4 preview & revision). Actions: status, list_templates, list_effects, list_assets, add_asset, extract_audio, merge_audio, clone_style, list_styles, plan_from_style, prepare_proxy, plan_edit, revise_plan, render_preview, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio.",
+            "description": "Hybrid AI Video Studio (FFmpeg + OpenCV 30fps frame-exact analysis + Gemini native MP4 Style Cloning + Gemini Omni 1.2 Flash cloud 3D video clip generation + original soundtrack extract/silent edit/FFmpeg merge + live Kdenlive + live Remotion Studio + inline MP4 preview & revision). Actions: status, list_templates, list_effects, list_assets, add_asset, extract_audio, merge_audio, clone_style, list_styles, plan_from_style, prepare_proxy, plan_edit, revise_plan, render_preview, list_plans, build_kdenlive, open_kdenlive, sync_remotion, open_remotion_studio, detect_objects, cutout_subject, remove_object, track_subject, analyze_surfaces, extract_components, track_anchor, generate_motion_clip, auto_enhance_motion.",
             "parameters": {
                 "type": "object",
                 "properties": {

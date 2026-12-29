@@ -28,6 +28,7 @@ STT_MODEL = "base.en"                     # faster-whisper speech recognition
 LLM_MODE = os.environ.get("EZAN_LLM_MODE", "hybrid")                # "local" | "hybrid" | "cloud"
 CLOUD_PROVIDER = os.environ.get("EZAN_CLOUD_PROVIDER", "auto")      # "auto" | "gemini" | "openai_compat"
 GEMINI_MODEL = os.environ.get("EZAN_GEMINI_MODEL", "gemini-3.5-flash")
+GEMINI_VIDEO_MODEL = os.environ.get("EZAN_GEMINI_VIDEO_MODEL", "gemini-omni-1.2-flash")
 OPENAI_COMPAT_BASE_URL = os.environ.get("EZAN_OPENAI_BASE_URL", "https://openrouter.ai/api/v1")
 OPENAI_COMPAT_MODEL = os.environ.get("EZAN_OPENAI_MODEL", "openai/gpt-4o-mini")
 CLOUD_ESCALATE_CHAR_THRESHOLD = 1200         # Escalate long prompts to cloud in hybrid mode (when configured)

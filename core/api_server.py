@@ -6,6 +6,7 @@ Exposes AssistantBrain (Ollama + Tools + RAG + Session Checkpoints) and JarvisEy
 import asyncio
 import base64
 import json
+import logging
 import os
 import re
 import threading
@@ -37,6 +38,7 @@ from core.security import ALLOWED_LOCAL_ORIGINS, is_allowed_origin
 from core.session_memory import SessionMemoryManager
 
 app = FastAPI(title="EZAN Backend API", version="2.0.0")
+logger = logging.getLogger(__name__)
 
 app.add_middleware(
     CORSMiddleware,
@@ -245,6 +247,22 @@ class StudioOpenRequest(BaseModel):
     planId: str = Field(default="", max_length=64)
 
 
+class StudioCloneRequest(BaseModel):
+    inputPath: str = Field(..., min_length=1, max_length=512)
+    styleName: str = Field(default="", max_length=80)
+
+
+class StudioApplyStyleRequest(BaseModel):
+    styleId: str = Field(default="", max_length=64)
+    paths: List[str] = Field(default_factory=list)
+    brandName: str = Field(default="", max_length=60)
+    brandHandle: str = Field(default="", max_length=60)
+    dateLabel: str = Field(default="", max_length=40)
+    ctaText: str = Field(default="", max_length=60)
+    goal: str = Field(default="", max_length=500)
+    autoRender: bool = Field(default=False)
+
+
 @app.post("/api/media/upload")
 def upload_media(body: MediaUploadRequest):
     safe_base = _SAFE_NAME_RE.sub("_", Path(body.filename).name).strip("._")
@@ -384,6 +402,67 @@ def studio_open(body: StudioOpenRequest):
     else:
         return {"ok": False, "message": f"Unknown editor target '{tgt}'."}
     return {"ok": "[SUCCESS]" in out, "message": out}
+
+
+@app.get("/api/studio/styles")
+def studio_list_styles():
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    sdir = vs.data_dir / "style_templates"
+    items = []
+    if sdir.is_dir():
+        for f in sorted(sdir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+                items.append({
+                    "styleId": d.get("style_id", f.stem),
+                    "name": d.get("name", f.stem),
+                    "recommendedTemplateId": d.get("recommended_template_id", "trailer_hype"),
+                    "durationSec": d.get("duration_sec", 0),
+                    "fps": d.get("fps", 30),
+                    "sceneCount": len(d.get("scenes") or []),
+                    "hasAudio": bool(d.get("extracted_audio")),
+                })
+            except Exception as exc:
+                logger.warning("Skipping unreadable style blueprint %s: %s", f.name, exc)
+                continue
+    return {"ok": True, "styles": items}
+
+
+@app.post("/api/studio/clone")
+def studio_clone_style(body: StudioCloneRequest):
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    out = vs.execute("clone_style", input_path=body.inputPath, title=body.styleName)
+    return {"ok": "[SUCCESS]" in out, "message": out}
+
+
+@app.post("/api/studio/plan_from_style")
+def studio_plan_from_style(body: StudioApplyStyleRequest):
+    from core.video_studio import VideoStudio
+    vs = VideoStudio()
+    primary = body.paths[0] if body.paths else ""
+    extras = body.paths[1:] if len(body.paths) > 1 else []
+    out = vs.execute(
+        "plan_from_style",
+        template_id=body.styleId,
+        input_path=primary,
+        extra_paths=extras,
+        title=body.brandName,
+        subheadline=body.brandHandle,
+        headline=body.dateLabel,
+        cta_text=body.ctaText,
+        goal=body.goal,
+    )
+    if "[SUCCESS]" not in out:
+        return {"ok": False, "error": out}
+    m = re.search(r"'(plan_[a-f0-9]+)'", out)
+    plan_id = m.group(1) if m else ""
+    render_msg = ""
+    if plan_id and body.autoRender:
+        render_msg = vs.execute("render_preview", plan_id=plan_id, quality="preview")
+    plan_payload = vs.get_plan_payload(plan_id) if plan_id else None
+    return {"ok": True, "planId": plan_id, "summary": out, "renderMessage": render_msg, "plan": plan_payload}
 
 
 @app.get("/api/alerts")

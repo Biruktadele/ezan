@@ -1,6 +1,6 @@
 import React from "react";
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
-import { SceneStage, usePlanFont } from "../components/SceneStage";
+import { GlobalEndShadowFade, SceneStage, usePlanFont } from "../components/SceneStage";
 
 export const PromoCard: React.FC<{ plan: any }> = ({ plan }) => {
   const frame = useCurrentFrame();
@@ -120,6 +120,7 @@ export const PromoCard: React.FC<{ plan: any }> = ({ plan }) => {
           )}
         </div>
       </AbsoluteFill>
+      <GlobalEndShadowFade plan={plan} />
     </AbsoluteFill>
   );
 };

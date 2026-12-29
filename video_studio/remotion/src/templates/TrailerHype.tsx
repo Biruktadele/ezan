@@ -1,6 +1,6 @@
 import React from "react";
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
-import { DynamicTextOverlay, SceneStage, getActiveScene, usePlanFont } from "../components/SceneStage";
+import { DynamicTextOverlay, GlobalEndShadowFade, SceneStage, getActiveScene, usePlanFont } from "../components/SceneStage";
 
 export interface TrailerHypeProps {
   plan?: any;
@@ -39,38 +39,59 @@ export const TrailerHype: React.FC<TrailerHypeProps> = ({ plan }) => {
     scene?.text_style && scene.text_style !== "auto"
       ? scene.text_style
       : "boxed_editorial";
+  const textPosition: "center" | "lower" | "upper" =
+    scene?.text_position === "upper" || scene?.text_position === "lower" ? scene.text_position : "center";
+  const textReveal = scene?.text_reveal || "typewriter_bar";
+  const accentLastWord = Boolean(scene?.accent_last_word ?? true);
+  const topHeader = scene?.top_header || (isOutro && scene?.ghost_echo && plan?.date_label ? plan.date_label : undefined);
 
   const footerOp = isOutro
     ? interpolate(frame - sceneStartF, [14, 32], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
     : 0;
 
-  return (
-    <AbsoluteFill style={{ backgroundColor: "#000000", overflow: "hidden", fontFamily }}>
-      {/* Dynamic Scene Renderer (black_title, split_3_horizontal, phone_card, full media, LUT, flash wipes, music & SFX) */}
-      <SceneStage plan={plan} />
+  const textOverlayNode = (
+    <AbsoluteFill
+      style={{
+        justifyContent: textPosition === "upper" ? "flex-start" : textPosition === "lower" ? "flex-end" : "center",
+        alignItems: "center",
+        paddingTop: textPosition === "upper" ? 150 : 0,
+        paddingBottom:
+          textPosition === "lower"
+            ? isOutro && (plan?.brand_name || plan?.brand_handle)
+              ? 280
+              : 180
+            : isOutro
+            ? 40
+            : 0,
+      }}
+    >
+      <DynamicTextOverlay
+        text={text}
+        styleMode={effectiveStyle}
+        accentColor={accent}
+        barBgColor={plan?.bar_bg_hex || "#FFFFFF"}
+        barTextColor={plan?.bar_text_hex || "#060606"}
+        fontFamily={fontFamily}
+        sceneStartFrame={sceneStartF}
+        accentLastWord={accentLastWord}
+        topHeader={topHeader}
+        placement={textPosition}
+        textReveal={textReveal}
+        trackPoints={scene?.track_points}
+        spatial={scene?.spatial}
+        fontSize={index === 0 ? 96 : isOutro ? 90 : 80}
+      />
+    </AbsoluteFill>
+  );
+  const renderTextBehind = Boolean(scene?.text_behind_subject && scene?.fgPublicUrl);
 
-      {/* Centered Boxed Editorial Text Reveal */}
-      <AbsoluteFill
-        style={{
-          justifyContent: "center",
-          alignItems: "center",
-          paddingBottom: isOutro ? 40 : 0,
-        }}
-      >
-        <DynamicTextOverlay
-          text={text}
-          styleMode={effectiveStyle}
-          accentColor={accent}
-          barBgColor={plan?.bar_bg_hex || "#FFFFFF"}
-          barTextColor={plan?.bar_text_hex || "#060606"}
-          fontFamily={fontFamily}
-          sceneStartFrame={sceneStartF}
-          accentLastWord={scene?.accent_last_word !== false || isOutro || index === 0}
-          topHeader={scene?.top_header || (isOutro && plan?.date_label ? plan.date_label : undefined)}
-          placement="center"
-          fontSize={index === 0 ? 96 : isOutro ? 90 : 80}
-        />
-      </AbsoluteFill>
+  return (
+    <AbsoluteFill style={{ backgroundColor: plan?.background_hex || "#000000", overflow: "hidden", fontFamily }}>
+      {/* Dynamic Scene Renderer (all layouts, transitions, AI cutout depth layer, pro FX, music & SFX) */}
+      <SceneStage plan={plan} behindTextNode={renderTextBehind ? textOverlayNode : undefined} />
+
+      {/* Foreground text (skipped when already composited behind AI subject cutout!) */}
+      {!renderTextBehind && textOverlayNode}
 
       {/* Clean Minimalist Brand Footer on Final Scene */}
       {isOutro && (plan?.brand_name || plan?.brand_handle) && (
@@ -108,25 +129,8 @@ export const TrailerHype: React.FC<TrailerHypeProps> = ({ plan }) => {
         </div>
       )}
 
-      {/* Cinema edge vignette */}
-      <AbsoluteFill
-        style={{
-          pointerEvents: "none",
-          background: "radial-gradient(ellipse at center, rgba(0,0,0,0) 52%, rgba(0,0,0,0.52) 100%)",
-        }}
-      />
-
-      {/* Global final transition-shadow fade covering ALL layers (video + text + footer) */}
-      {(() => {
-        const endFadeSec = Number(plan?.end_shadow_fade_sec || 0);
-        if (endFadeSec <= 0.05) return null;
-        const totalF = Math.max(fps, Math.round(totalSec * fps));
-        const fadeF = Math.max(8, Math.round(endFadeSec * fps));
-        const rem = Math.max(0, totalF - frame);
-        if (rem >= fadeF) return null;
-        const op = interpolate(rem, [0, fadeF], [0.96, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
-        return <AbsoluteFill style={{ pointerEvents: "none", backgroundColor: "#000000", opacity: op }} />;
-      })()}
+      {/* Single-pass global final transition-shadow fade covering ALL layers (video + text + footer) */}
+      <GlobalEndShadowFade plan={plan} />
     </AbsoluteFill>
   );
 };

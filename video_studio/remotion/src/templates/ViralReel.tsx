@@ -1,6 +1,6 @@
 import React from "react";
 import { AbsoluteFill, useCurrentFrame, useVideoConfig } from "remotion";
-import { DynamicTextOverlay, SceneStage, getActiveScene, usePlanFont } from "../components/SceneStage";
+import { DynamicTextOverlay, GlobalEndShadowFade, SceneStage, getActiveScene, usePlanFont } from "../components/SceneStage";
 
 export const ViralReel: React.FC<{ plan: any }> = ({ plan }) => {
   const frame = useCurrentFrame();
@@ -23,13 +23,18 @@ export const ViralReel: React.FC<{ plan: any }> = ({ plan }) => {
 
   // Show CTA & footer ONLY in the final 3.2 seconds — never burned onto every frame!
   const isOutro = sec >= Math.max(0, totalSec - 3.2);
-  const isCenterStyle = effectiveTextStyle !== "minimal_clean";
+  const textPosition: "center" | "lower" | "upper" =
+    scene?.text_position === "upper" || scene?.text_position === "lower" || scene?.text_position === "center"
+      ? scene.text_position
+      : effectiveTextStyle !== "minimal_clean"
+      ? "center"
+      : "lower";
   const cta = (plan?.cta_text || "").trim();
 
   return (
     <AbsoluteFill
       style={{
-        background: "#02060d",
+        background: plan?.background_hex || "#02060d",
         color: "#F0FAFF",
         fontFamily,
       }}
@@ -38,21 +43,29 @@ export const ViralReel: React.FC<{ plan: any }> = ({ plan }) => {
 
       <AbsoluteFill
         style={{
-          padding: "110px 44px 180px 44px",
-          justifyContent: isCenterStyle ? "center" : "flex-end",
+          padding:
+            textPosition === "lower" && isOutro && (plan?.brand_name || plan?.brand_handle)
+              ? "110px 44px 260px 44px"
+              : "110px 44px 180px 44px",
+          justifyContent: textPosition === "upper" ? "flex-start" : textPosition === "lower" ? "flex-end" : "center",
           alignItems: "center",
           gap: 24,
         }}
       >
-        <DynamicTextOverlay
+      <DynamicTextOverlay
           text={displayText}
           styleMode={effectiveTextStyle}
           accentColor={accent}
+          barBgColor={plan?.bar_bg_hex || "#FFFFFF"}
+          barTextColor={plan?.bar_text_hex || "#060606"}
           fontFamily={fontFamily}
           sceneStartFrame={sceneStartF}
-          accentLastWord={scene?.accent_last_word !== false}
-          topHeader={isOutro && plan?.date_label ? plan.date_label : undefined}
-          placement={isCenterStyle ? "center" : "lower"}
+          accentLastWord={Boolean(scene?.accent_last_word ?? true)}
+          topHeader={scene?.top_header || (isOutro && scene?.ghost_echo && plan?.date_label ? plan.date_label : undefined)}
+          placement={textPosition}
+          textReveal={scene?.text_reveal || "typewriter_bar"}
+          trackPoints={scene?.track_points}
+          spatial={scene?.spatial}
         />
 
         {isOutro && cta && effectiveTextStyle === "minimal_clean" && (
@@ -105,6 +118,7 @@ export const ViralReel: React.FC<{ plan: any }> = ({ plan }) => {
           )}
         </div>
       )}
+      <GlobalEndShadowFade plan={plan} />
     </AbsoluteFill>
   );
 };
